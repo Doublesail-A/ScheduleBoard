@@ -45,22 +45,34 @@ class PomodoroRenderTest {
         compose.onRoot().performTouchInput {
             swipe(Offset(width * .2f, height * .1f), Offset(width * .2f, height * .8f))
         }
-        compose.runOnIdle { assertEquals(1, pager.settledPage) }
+        compose.runOnIdle { assertEquals(PomodoroPage, pager.settledPage) }
         compose.onRoot().performTouchInput {
             swipe(Offset(width * .2f, height * .8f), Offset(width * .2f, height * .1f))
         }
-        compose.runOnIdle { assertEquals("Upward swipe returns to the board", 0, pager.settledPage) }
+        compose.runOnIdle { assertEquals("Upward swipe returns to the board", DashboardPage, pager.settledPage) }
+    }
+    @Test fun swipeUpRevealsHomeControlsAndDownReturnsToDashboard() {
+        val pager = renderPager()
+        compose.onRoot().performTouchInput {
+            swipe(Offset(width * .2f, height * .8f), Offset(width * .2f, height * .1f))
+        }
+        compose.runOnIdle { assertEquals(HomeControlsPage, pager.settledPage) }
+        compose.onNodeWithText("米家").assertIsDisplayed()
+        compose.onRoot().performTouchInput {
+            swipe(Offset(width * .2f, height * .1f), Offset(width * .2f, height * .8f))
+        }
+        compose.runOnIdle { assertEquals(DashboardPage, pager.settledPage) }
     }
     @Test fun downwardSwipeOnTaskListDoesNotOpenTimer() {
         val pager = renderPager()
         compose.onRoot().performTouchInput {
             swipe(Offset(width * .85f, height * .2f), Offset(width * .85f, height * .8f))
         }
-        compose.runOnIdle { assertEquals("Task list scrolling must remain independent", 0, pager.settledPage) }
+        compose.runOnIdle { assertEquals("Task list scrolling must remain independent", DashboardPage, pager.settledPage) }
         compose.onRoot().performTouchInput {
             swipe(Offset(width * .85f, height * .8f), Offset(width * .85f, height * .2f))
         }
-        compose.runOnIdle { assertEquals(0, pager.settledPage) }
+        compose.runOnIdle { assertEquals(DashboardPage, pager.settledPage) }
     }
     @Test fun partialDragTracksFingerBeforeReleaseThenReturns() {
         val pager = renderPager()
@@ -74,19 +86,29 @@ class PomodoroRenderTest {
         }
         capture("pager-drag-1280x720.png")
         compose.onRoot().performTouchInput { advanceEventTime(500); up() }
-        compose.runOnIdle { assertEquals("A short slow drag returns to the same page", 0, pager.settledPage) }
+        compose.runOnIdle { assertEquals("A short slow drag returns to the same page", DashboardPage, pager.settledPage) }
+    }
+    @Test fun swipingThroughRowsScrollsListInsteadOfPaging() {
+        val pager = renderPager()
+        compose.onRoot().performTouchInput {
+            swipe(Offset(width * .85f, height * .65f), Offset(width * .85f, height * .16f))
+        }
+        compose.runOnIdle { assertEquals(DashboardPage, pager.settledPage) }
+        compose.onNodeWithText("任务 1").assertIsNotDisplayed()
     }
     private fun renderPager(): PagerState {
         lateinit var pager: PagerState
         compose.setContent {
             ScheduleBoardTheme(BoardSettings(dynamicColor = false)) {
-                pager = rememberPagerState(pageCount = { 2 })
+                pager = rememberPagerState(initialPage = DashboardPage, pageCount = { 3 })
                 BoardPager(pager, dashboard = {
                     BoardDashboard(BoardUiState(settings = BoardSettings(), now = ZonedDateTime.parse("2026-11-10T16:35:00+08:00"),
                         tasks = (1..20).map { BoardTask("$it", "任务 $it") }),
                         onOpenSettings = {}, onAddTask = {}, onTaskCompleted = { _, _ -> }, onEventClick = {})
                 }, timer = {
                     PomodoroScreen(PomodoroState(), 25 * 60_000L, onToggle = {}, onReset = {}, onSelect = { _, _ -> }, onNext = {}, onBack = {})
+                }, controls = {
+                    com.doublesail.scheduleboard.mijia.MiPanel(com.doublesail.scheduleboard.mijia.MiState(), onBack = {})
                 })
             }
         }

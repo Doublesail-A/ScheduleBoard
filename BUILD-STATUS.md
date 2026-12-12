@@ -1,3 +1,15 @@
+# 0.5.0 验证记录
+
+2026-12-12（北京时间），基于 GitHub main 的 7f818aa，包名 com.doublesail.scheduleboard，versionCode 7，最低 API 24，目标 API 36。
+
+- 本地通过 assembleDebug、assembleDebugAndroidTest、固定签名 assembleRelease（R8）、lintDebug 与 lintRelease。123 项 Android 主机测试和 13 项 Python 发布测试通过。
+- 本地开启 MIJIA_PUBLIC_SMOKE=1，验证小米匿名登录二维码获取与解码，以及公开 MIoT 灯具规格解析。测试到二维码解码即结束。常规 CI 跳过此联网用例。
+- 使用模拟响应验证扫码回调、会话隔离、加密请求、设备分页、分路属性匹配、数值步进、拒绝写入与手动场景。原生 Compose 测试覆盖主页三页切换、待办独立滚动、筛选房间、设备开关、过期状态禁用及场景确认。
+- 检查 Android 12 横屏 1280×720 米家连接页与浅色、深色面板，预览数据仅用于测试。ADB 未检测到可用设备，未使用个人账号扫码，也未对真实家庭执行设备控制或场景。
+- 正式安装包见 [v0.5.0 Release](https://github.com/Doublesail-A/ScheduleBoard/releases/tag/v0.5.0)，构建与签名检查见 [GitHub Actions](https://github.com/Doublesail-A/ScheduleBoard/actions/workflows/android.yml)。
+
+---
+
 # 0.4.0 验证记录
 
 日期：2026-11-10（北京时间）。包名 com.doublesail.scheduleboard；versionCode 6；最低 API 24，目标 API 36。基于 GitHub main 的 4e3925e 开发。

@@ -4,6 +4,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.toggleableState
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
@@ -85,7 +88,8 @@ fun BoardDashboard(
                 Box(Modifier.width((12 * unit).dp).fillMaxHeight().padding(top = (46 * unit).dp, bottom = (20 * unit).dp)
                     .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = .6f), RoundedCornerShape(100)))
                 Spacer(Modifier.width((22 * unit).dp))
-                Column(Modifier.weight(1f).fillMaxHeight()) {
+                // Keep swipes on the add button and the empty part of the task column out of the pager too.
+                Column(Modifier.weight(1f).fillMaxHeight().draggable(rememberDraggableState { }, Orientation.Vertical)) {
                     if (state.tasks.isEmpty()) {
                         Column(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.Center) {
                             Text(state.taskError ?: "还没有待办", style = MaterialTheme.typography.titleMedium,

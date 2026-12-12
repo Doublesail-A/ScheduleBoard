@@ -55,6 +55,7 @@ import com.doublesail.scheduleboard.tasks.google.GoogleTasksRepository
 import com.doublesail.scheduleboard.pomodoro.PomodoroRepository
 import com.doublesail.scheduleboard.display.DisplayMode
 import com.doublesail.scheduleboard.display.DisplayPolicy
+import com.doublesail.scheduleboard.mijia.MiPage
 import kotlinx.coroutines.delay
 
 data class StartupEnvironment(
@@ -89,8 +90,8 @@ fun BoardApp(
     val googleStatus by googleTasks.status.collectAsStateWithLifecycle()
     val timer by pomodoro.state.collectAsStateWithLifecycle()
     val remaining by pomodoro.remaining.collectAsStateWithLifecycle()
-    val pager = rememberPagerState(pageCount = { 2 })
-    val timerOpen = pager.targetPage == 1
+    val pager = rememberPagerState(initialPage = DashboardPage, pageCount = { 3 })
+    val onDashboard = pager.targetPage == DashboardPage
     val displayMode = remember(state.schedule.events, state.now) { DisplayPolicy.evaluate(state.schedule.events, state.now) }
     var peeking by remember { mutableStateOf(false) }
     var editingTask by remember { mutableStateOf<BoardTask?>(null) }
@@ -104,13 +105,14 @@ fun BoardApp(
     var savingTask by remember { mutableStateOf(false) }
     var selectedEvent by remember { mutableStateOf<ScheduleEvent?>(null) }
     val scope = rememberCoroutineScope()
-    LaunchedEffect(openPomodoroRequest) { if (openPomodoroRequest > 0) pager.animateScrollToPage(1) }
+    LaunchedEffect(openPomodoroRequest) { if (openPomodoroRequest > 0) pager.animateScrollToPage(PomodoroPage) }
     LaunchedEffect(displayMode) { if (displayMode != DisplayMode.CLASS_REST) peeking = false }
     LaunchedEffect(peeking) { if (peeking) { delay(120_000); peeking = false } }
     val appliedDisplayMode = if (displayMode == DisplayMode.CLASS_REST && peeking) DisplayMode.SYSTEM else displayMode
     LaunchedEffect(appliedDisplayMode) { onDisplayMode(appliedDisplayMode) }
-    BackHandler(enabled = environment.isDefaultHome && !settingsOpen && !timerOpen) { settingsOpen = true }
-    BackHandler(enabled = timerOpen) { scope.launch { pager.animateScrollToPage(0) } }
+    val goBack: () -> Unit = { scope.launch { pager.animateScrollToPage(DashboardPage) } }
+    BackHandler(enabled = environment.isDefaultHome && !settingsOpen && onDashboard) { settingsOpen = true }
+    BackHandler(enabled = !onDashboard, onBack = goBack)
 
     ScheduleBoardTheme(settings, onDarkTheme) {
         Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -129,9 +131,12 @@ fun BoardApp(
                     PomodoroScreen(timer, remaining, onToggle = { scope.launch { pomodoro.toggle() } },
                         onReset = { scope.launch { pomodoro.reset() } },
                         onSelect = { phase, minutes -> scope.launch { pomodoro.select(phase, minutes) } },
-                        onNext = { scope.launch { pomodoro.next() } }, onBack = { scope.launch { pager.animateScrollToPage(0) } },
+                        onNext = { scope.launch { pomodoro.next() } }, onBack = goBack,
                         precise = pomodoro.exactAlarmsAllowed, onExactAlarmSettings = onExactAlarmSettings,
                         notifications = environment.notificationsEnabled, onNotifications = onEnableNotifications)
+                }, controls = {
+                    MiPage(active = pager.settledPage == HomeControlsPage && appliedDisplayMode != DisplayMode.CLASS_REST,
+                        onBack = goBack)
                 })
             }
             if (appliedDisplayMode == DisplayMode.CLASS_REST) DisplayRestOverlay { peeking = true }
@@ -158,7 +163,8 @@ fun BoardApp(
                 googleSummary = if (!google.connected) "当前使用本机待办" else
                     "${google.listTitle} · ${google.edits.size} 项待上传" + if (googleStatus.syncing) " · 同步中" else "",
                 googleMessage = googleStatus.message, onGoogleTasks = onGoogleTasks,
-                onPomodoro = { settingsOpen = false; scope.launch { pager.animateScrollToPage(1) } },
+                onPomodoro = { settingsOpen = false; scope.launch { pager.animateScrollToPage(PomodoroPage) } },
+                onMijia = { settingsOpen = false; scope.launch { pager.animateScrollToPage(HomeControlsPage) } },
                 onAutomaticBrightness = onAutomaticBrightness,
             )
         }
@@ -252,6 +258,7 @@ private fun SettingsDialog(
     googleMessage: String?,
     onGoogleTasks: () -> Unit,
     onPomodoro: () -> Unit,
+    onMijia: () -> Unit,
     onAutomaticBrightness: () -> Unit,
 ) {
     AlertDialog(
@@ -293,6 +300,7 @@ private fun SettingsDialog(
                 TextButton(onClick = onClearCompleted, enabled = state.tasks.any { it.completed }) { Text("清理已完成待办") }
                 state.taskError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 TextButton(onClick = onPomodoro) { Text("打开番茄钟（主页左侧下滑）") }
+                TextButton(onClick = onMijia) { Text("米家设备（主页左侧上滑）") }
                 HorizontalDivider()
                 Text("智能亮度", style = MaterialTheme.typography.titleSmall)
                 Text("上课 10 分钟后纯黑休屏，最后一节下课前 5 分钟恢复；间隔不超过 20 分钟的课程合并。点击黑屏可临时查看两分钟。",

@@ -12,11 +12,20 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.unit.Velocity
 
-/** Timer above the board: drag down to reveal it, drag up to return. */
+internal const val HomeControlsPage = 0
+internal const val DashboardPage = 1
+internal const val PomodoroPage = 2
+
+/** The board sits between the timer above it and home controls below it. */
 @Composable
-fun BoardPager(state: PagerState, dashboard: @Composable () -> Unit, timer: @Composable () -> Unit) {
+fun BoardPager(state: PagerState, dashboard: @Composable () -> Unit, timer: @Composable () -> Unit,
+    controls: @Composable () -> Unit) {
     VerticalPager(state, modifier = Modifier.fillMaxSize(), reverseLayout = true, beyondViewportPageCount = 1) { page ->
-        if (page == 0) dashboard() else timer()
+        when (page) {
+            HomeControlsPage -> controls()
+            DashboardPage -> dashboard()
+            PomodoroPage -> timer()
+        }
     }
 }
 

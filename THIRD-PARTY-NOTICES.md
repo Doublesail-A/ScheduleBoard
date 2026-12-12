@@ -1,5 +1,7 @@
 # 来源与依赖
 
+0.5.0 的米家面板使用独立的 Kotlin 客户端。扫码流程、请求格式与设备操作参考 [Do1e/mijia-api](https://github.com/Do1e/mijia-api)，设备能力映射参考 [Xiaomi Home Integration](https://github.com/XiaoMi/ha_xiaomi_home) 和 [MIoT-Spec](https://miot-spec.org/miot-spec-v2/instances?status=all)。未打包以上项目的 Python 代码、米家 App 或设备素材。本应用与小米公司无隶属关系。
+
 课表协议、节次时间和校历语义参考：
 
 - 原项目 [woolsen/iFAFU](https://github.com/woolsen/iFAFU)，原作者 woolsen 及贡献者。
