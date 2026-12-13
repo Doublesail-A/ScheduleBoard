@@ -20,11 +20,18 @@ internal data class MiState(
     val homes: List<Home> = emptyList(), val home: Home? = null,
     val devices: List<Device> = emptyList(), val scenes: List<Scene> = emptyList(),
     val message: String? = null, val updated: String = "", val stale: Boolean = false,
-    val scenesUnavailable: Boolean = false, val networkWarning: String? = null
-)
+    val scenesUnavailable: Boolean = false, val networkWarning: String? = null,
+    val layout: MiLayout = MiLayout(), val missingHomes: Int = 0,
+    val temporary: Boolean = false, val restoreFailed: Boolean = false
+) {
+    val visibleDevices get() = layout.sorted(devices).filterNot { it.cardKey in layout.hidden }
+    val homeDevices get() = visibleDevices.filter { it.homeId == null || it.homeId == home?.id }
+    val favorites get() = visibleDevices.filter { it.cardKey in layout.favorites }.distinctBy { it.id }
+}
 
 internal class MiViewModel(application: Application) : AndroidViewModel(application) {
     private val vault = MiVault(application)
+    private val display = MiDisplay(application)
     private val cloud = MiCloud()
     private val mutable = MutableStateFlow(MiState())
     private val access = MutableStateFlow(MiAccess.AVAILABLE)
@@ -36,6 +43,7 @@ internal class MiViewModel(application: Application) : AndroidViewModel(applicat
     private var scanning = false
     private var restored = false
     private var preferred: Long? = null
+    private var pendingHome = false
 
     suspend fun visible(): Unit = coroutineScope {
         val monitor = launch {
@@ -54,16 +62,7 @@ internal class MiViewModel(application: Application) : AndroidViewModel(applicat
             }
         }
         try {
-            if (!restored) {
-                launchWork {
-                    val saved = withContext(Dispatchers.IO) { miStorage("读取本机米家会话") { vault.load() } }
-                    restored = true
-                    if (saved != null) {
-                        connect(saved.first, saved.second)
-                        reload()
-                    }
-                }
-            } else if (session != null) refresh()
+            if (!restored || session != null) refresh()
             while (true) {
                 delay(45_000L)
                 if (session != null) refresh()
@@ -78,6 +77,7 @@ internal class MiViewModel(application: Application) : AndroidViewModel(applicat
         session = account
         api = MiDevices(cloud.authorized(account))
         preferred = home
+        pendingHome = false
         mutable.value = MiState(connected = true, busy = true)
     }
 
@@ -94,10 +94,13 @@ internal class MiViewModel(application: Application) : AndroidViewModel(applicat
             }
             scanning = false
             mutable.update { it.copy(qr = null) }
-            withContext(Dispatchers.IO) { miStorage("保存登录会话") { vault.save(account, null) } }
             restored = true
             connect(account, null)
-            reload()
+            val saved = withContext(Dispatchers.IO) {
+                trySaveMiSession { vault.save(account, null, newLogin = true) }
+            }
+            mutable.update { it.copy(temporary = !saved) }
+            reload(justScanned = true)
         }
     }
 
@@ -113,6 +116,7 @@ internal class MiViewModel(application: Application) : AndroidViewModel(applicat
         if (task?.isActive == true) return
         launchWork {
             withContext(Dispatchers.IO) { miStorage("清除登录会话") { vault.clear() } }
+            display.clear()
             api = null
             session = null
             preferred = null
@@ -121,10 +125,24 @@ internal class MiViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun refresh(home: Home? = null) = launchWork {
+        if (!restored) {
+            val saved = withContext(Dispatchers.IO) {
+                miStorage("读取本机米家会话") { retryMiStorage { vault.load() } }
+            }
+            restored = true
+            if (saved != null) connect(saved.first, saved.second)
+        }
         reload(home?.id ?: preferred)
     }
 
-    private suspend fun reload(selection: Long? = preferred) {
+    fun manage(layout: MiLayout) {
+        val account = session ?: return
+        val data = mutable.value
+        display.save(account.user, data.devices, layout)
+        mutable.update { it.copy(layout = layout) }
+    }
+
+    private suspend fun reload(selection: Long? = preferred, justScanned: Boolean = false) {
         val client = api ?: return
         if (access.value != MiAccess.AVAILABLE) {
             mutable.update { it.copy(stale = true) }
@@ -133,11 +151,25 @@ internal class MiViewModel(application: Application) : AndroidViewModel(applicat
         val homes = withContext(Dispatchers.IO) { miStep("获取家庭") { client.homes() } }
         val home = homes.find { it.id == selection } ?: homes.firstOrNull()
         if (home == null) {
-            mutable.value = MiState(connected = true, message = "没有找到家庭，请确认米家地区为中国大陆")
+            mutable.value = MiState(connected = true, temporary = mutable.value.temporary,
+                message = "没有找到家庭，请确认米家地区为中国大陆")
             return
         }
         mutable.update { it.copy(homes = homes) }
-        val devices = withContext(Dispatchers.IO) { miStep("获取设备") { client.devices(home) } }
+        val devices = mutableListOf<Device>()
+        var missingHomes = 0
+        for (source in listOf(home) + homes.filterNot { it.id == home.id }) {
+            try {
+                devices += withContext(Dispatchers.IO) { miStep("获取设备") { client.devices(source) } }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (e is MiFailure && e.expired) throw e
+                if (homes.size == 1) throw e
+                missingHomes++
+            }
+        }
+        if (missingHomes == homes.size) throw MiFailure("设备列表加载失败，请刷新重试")
         var scenesUnavailable = false
         val scenes = try { withContext(Dispatchers.IO) { client.scenes(home) } }
         catch (e: CancellationException) { throw e }
@@ -146,25 +178,46 @@ internal class MiViewModel(application: Application) : AndroidViewModel(applicat
             scenesUnavailable = true
             emptyList()
         }
-        if (preferred != home.id) withContext(Dispatchers.IO) {
-            miStorage("保存家庭选择") { vault.save(requireNotNull(session), home.id) }
+        var temporary = mutable.value.temporary
+        if ((preferred != home.id || pendingHome || temporary) && !(justScanned && temporary)) {
+            val saved = withContext(Dispatchers.IO) {
+                trySaveMiSession { vault.save(requireNotNull(session), home.id, newLogin = temporary) }
+            }
+            pendingHome = !saved
+            if (saved) temporary = false
         }
         preferred = home.id
         mutable.value = MiState(true, busy = true, homes = homes, home = home, devices = devices,
             scenes = scenes, scenesUnavailable = scenesUnavailable, updated = stamp(),
-            stale = access.value != MiAccess.AVAILABLE)
+            stale = access.value != MiAccess.AVAILABLE, temporary = temporary,
+            layout = display.load(requireNotNull(session).user, devices), missingHomes = missingHomes,
+            message = if (missingHomes > 0) "有 ${missingHomes} 个家庭的设备加载失败，请刷新重试" else null)
     }
 
     fun set(device: Device, field: Field, value: Any) = launchWork(write = true) {
         val client = requireNotNull(api)
-        check(access.value == MiAccess.AVAILABLE && !mutable.value.stale && device in mutable.value.devices)
-        withContext(Dispatchers.IO) { client.set(device, field, value) }
-        delay(450)
-        val fresh = withContext(Dispatchers.IO) { client.read(listOf(device)).single() }
-        val actual = fresh.fields.find { it.key(fresh.id) == field.key(device.id) }?.value
-        val matches = if (value is Number && actual is Number) value.toDouble() == actual.toDouble() else value == actual
-        mutable.update { old -> old.copy(devices = old.devices.map { if (it.id == device.id) fresh else it },
+        check(access.value == MiAccess.AVAILABLE && !mutable.value.stale && device in mutable.value.visibleDevices)
+        val (fresh, matches) = withContext(Dispatchers.IO) { client.setAndRead(device, field, value) }
+        mutable.update { old -> old.copy(devices = old.devices.map { other ->
+            when {
+                other.cardKey == device.cardKey -> fresh
+                other.id != device.id -> other
+                else -> other.copy(fields = other.fields.map { f ->
+                    f.copy(value = fresh.fields.find { it.siid == f.siid && it.piid == f.piid }?.value)
+                })
+            }
+        },
             updated = stamp(), message = if (matches) null else "已发送，设备尚未同步，请刷新确认") }
+    }
+
+    fun wash(device: Device, action: WashAction) = launchWork(write = true) {
+        val client = requireNotNull(api)
+        check(access.value == MiAccess.AVAILABLE && !mutable.value.stale && device in mutable.value.visibleDevices)
+        withContext(Dispatchers.IO) { client.wash(device, action) }
+        delay(1000)
+        val fresh = withContext(Dispatchers.IO) { client.read(listOf(device)).single() }
+        mutable.update { old -> old.copy(devices = old.devices.map { if (it.cardKey == fresh.cardKey) fresh else it },
+            updated = stamp(), message = "已发送「${action.label}」，请核对设备状态") }
     }
 
     fun runScene(scene: Scene) = launchWork(write = true) {
@@ -201,7 +254,7 @@ internal class MiViewModel(application: Application) : AndroidViewModel(applicat
                         scanning -> "米家登录未完成，请重新获取二维码"
                         else -> "米家数据处理失败，请刷新重试"
                     }
-                    mutable.update { it.copy(message = hint, qr = null, stale = it.connected) }
+                    mutable.update { it.copy(message = hint, qr = null, stale = it.connected, restoreFailed = !restored) }
                 }
             } finally {
                 if (isActive) {

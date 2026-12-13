@@ -41,6 +41,12 @@ internal inline fun <T> miStorage(action: String, block: () -> T): T = try {
     block()
 } catch (e: CancellationException) {
     throw e
+} catch (e: MiFailure) {
+    throw e
+} catch (_: java.security.GeneralSecurityException) {
+    throw MiFailure("系统密钥库暂时无法读取米家会话，可重试读取或扫码登录")
+} catch (_: java.security.ProviderException) {
+    throw MiFailure("系统密钥库暂时无法读取米家会话，可重试读取或扫码登录")
 } catch (_: Exception) {
     throw MiFailure("${action}失败，请解锁手机并检查本机存储后重试")
 }
@@ -61,7 +67,7 @@ internal class MiCloud(
         .callTimeout(135, TimeUnit.SECONDS).build()
 
     private fun request(url: HttpUrl) = Request.Builder().url(url)
-        .header("User-Agent", "Android-12-ScheduleBoard-0.5.1-SmartHome")
+        .header("User-Agent", "Android-12-ScheduleBoard-0.5.2-SmartHome")
         .header("Accept-Language", "zh-CN")
 
     private class Reply(val bytes: ByteArray, val headers: Headers) {

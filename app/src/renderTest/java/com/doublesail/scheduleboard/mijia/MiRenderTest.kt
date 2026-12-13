@@ -7,10 +7,12 @@ import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import com.doublesail.scheduleboard.data.BoardSettings
 import com.doublesail.scheduleboard.data.ThemeMode
+import com.doublesail.scheduleboard.ui.BoardPager
 import com.doublesail.scheduleboard.ui.theme.ScheduleBoardTheme
 import java.io.File
 import org.junit.Assert.*
@@ -40,6 +42,8 @@ class MiRenderTest {
     private val writes = mutableListOf<Pair<String, Any>>()
     private var executed = false
     private var requested = false
+    private var saved: MiLayout? = null
+    private var washRequests = 0
 
     private fun render(data: MiState, mode: ThemeMode, name: String) {
         compose.runOnUiThread { compose.activity.enableEdgeToEdge() }
@@ -47,9 +51,13 @@ class MiRenderTest {
             ScheduleBoardTheme(BoardSettings(dynamicColor = false, themeMode = mode)) {
                 MiPanel(data, onBack = {}, login = { requested = true },
                     write = { d, field, v -> writes.add(d.id + "-" + field.siid to v) },
-                    run = { executed = true })
+                    run = { executed = true }, manage = { saved = it }, wash = { _, _ -> washRequests++ })
             }
         }
+        capture(name)
+    }
+
+    private fun capture(name: String) {
         compose.waitForIdle()
         val image = Bitmap.createBitmap(1280, 720, Bitmap.Config.ARGB_8888)
         val root = compose.activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0)
@@ -74,6 +82,23 @@ class MiRenderTest {
         assertEquals("4-3" to true, writes.last())
     }
 
+    @Test fun gangShortcutsControlOnlyTheirOwnChannel() {
+        render(state, ThemeMode.LIGHT, "channels")
+        compose.onNodeWithContentDescription("开启双键开关 · 电源 2").assertIsDisplayed().performClick()
+        assertEquals(listOf("4-3" to true), writes)
+        compose.onNodeWithContentDescription("关闭双键开关 · 电源 1").assertIsDisplayed().performClick()
+        assertEquals("4-2" to false, writes.last())
+    }
+
+    @Test fun unknownGangIsDisabledAndTheReadableGangKeepsItsAddress() {
+        val original = devices[3]
+        val partial = original.copy(fields = listOf(original.fields[0].copy(value = null), original.fields[1]))
+        render(state.copy(devices = listOf(partial)), ThemeMode.LIGHT, "partial")
+        compose.onNodeWithContentDescription("状态未知双键开关 · 电源 1").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("开启双键开关 · 电源 2").performClick()
+        assertEquals(listOf("4-3" to true), writes)
+    }
+
     @Test fun darkPanelRequiresSceneConfirmation() {
         render(state, ThemeMode.DARK, "dark")
         compose.onNodeWithText("场景").performClick()
@@ -81,6 +106,138 @@ class MiRenderTest {
         assertFalse(executed)
         compose.onNodeWithText("执行").performClick()
         assertTrue(executed)
+    }
+
+    @Test fun hidingAllCardsIsReversibleAndNeverWritesToTheCloud() {
+        render(state.copy(layout = MiLayout(hidden = devices.map { it.id }.toSet())), ThemeMode.LIGHT, "hidden")
+        compose.onNodeWithText("阅读灯").assertDoesNotExist()
+        compose.onNodeWithText("设备已全部隐藏", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("管理设备").performClick()
+        compose.onNodeWithText("全选").performClick()
+        compose.onNodeWithText("阅读灯").performScrollTo().performClick()
+        compose.onNodeWithText("保存").performClick()
+        assertEquals(setOf("1"), saved?.hidden)
+        assertTrue(writes.isEmpty())
+        assertFalse(executed)
+    }
+
+    @Test fun hidingOneDeviceHidesItsMetricsAndIsScopedToAccountAndHome() {
+        val display = MiDisplay(compose.activity)
+        display.save("guest", devices, MiLayout(hidden = setOf("2")))
+        display.save("guest", devices.take(1), MiLayout())
+        val layout = MiDisplay(compose.activity).load("guest", devices)
+        assertEquals(setOf("2"), layout.hidden)
+        assertTrue(display.load("other", devices).hidden.isEmpty())
+        assertTrue(display.load("guest", devices.map { it.copy(homeId = 2) }).hidden.isEmpty())
+        render(state.copy(layout = layout), ThemeMode.DARK, "filtered")
+        compose.onNodeWithText("空气净化器").assertDoesNotExist()
+        compose.onNodeWithText("22.5", substring = true).assertDoesNotExist()
+        display.clear()
+        assertTrue(display.load("guest", devices).hidden.isEmpty())
+    }
+
+    @Test fun favoriteCardsCombineHouseholdsAndKeepOneCopyOfASharedDevice() {
+        val rows = listOf(devices[0].copy(homeId=1,homeName="东区"), devices[3].copy(homeId=2,homeName="西区"),
+            devices[0].copy(homeId=2,homeName="西区"), devices[2].copy(homeId=1,homeName="东区"))
+        val display = MiDisplay(compose.activity)
+        display.save("guest", rows, MiLayout(favorites=setOf("1:1","2:4","2:1"), order=listOf("2:4","1:1")))
+        val data = state.copy(devices=rows, layout=display.load("guest",rows))
+        assertEquals(listOf("2:4","1:1"),data.favorites.map { it.cardKey })
+        render(data,ThemeMode.LIGHT,"favorites")
+        compose.onNodeWithText("西区 · 卧室",substring=true).assertIsDisplayed()
+        compose.onNodeWithText("东区 · 书房",substring=true).assertIsDisplayed()
+        compose.onNodeWithText("智能插座").assertDoesNotExist()
+        compose.onNodeWithText("全屋").performClick()
+        compose.onNodeWithText("双键开关").assertDoesNotExist()
+        compose.onNodeWithText("智能插座").assertIsDisplayed()
+        display.clear()
+    }
+
+    @Test fun washerRequiresExplicitConfirmationEvenWhenOnline() {
+        val washer = devices.last().copy(online = true, actions = listOf(WashAction(2,1,"start-wash","开始洗涤")))
+        render(state.copy(devices = listOf(washer)),ThemeMode.LIGHT,"washer")
+        compose.onNodeWithText("洗衣机").performClick()
+        compose.onNodeWithText("开始洗涤").performScrollTo().performClick()
+        assertEquals(0,washRequests)
+        compose.onNodeWithText("取消").performClick()
+        assertEquals(0,washRequests)
+        compose.onNodeWithText("开始洗涤").performScrollTo().performClick()
+        compose.onNodeWithText("确认执行").performClick()
+        assertEquals(1,washRequests)
+    }
+
+    @Test fun editingStarsCombinesBothHomesWithoutAnyControlCalls() {
+        val rows = listOf(devices[0].copy(homeId=1,homeName="东区"), devices[3].copy(homeId=2,homeName="西区"))
+        render(state.copy(devices=rows),ThemeMode.LIGHT,"edit-stars")
+        compose.onNodeWithText("管理设备").performClick()
+        compose.onNodeWithContentDescription("加入常用阅读灯").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("加入常用双键开关").performScrollTo().performClick()
+        compose.onNodeWithText("保存").performClick()
+        assertEquals(setOf("1:1","2:4"),saved?.favorites)
+        assertTrue(writes.isEmpty())
+    }
+
+    @Test fun dragReordersCardsAndNeverPressesPower() {
+        render(state,ThemeMode.LIGHT,"sorting")
+        compose.onNodeWithText("排序").performClick()
+        compose.onNodeWithContentDescription("关闭阅读灯").assertDoesNotExist()
+        val first = compose.onNodeWithText("阅读灯").fetchSemanticsNode().boundsInRoot.center
+        val second = compose.onNodeWithText("空气净化器").fetchSemanticsNode().boundsInRoot.center
+        compose.onRoot().performTouchInput { swipe(first,second,600) }
+        capture("arranged")
+        compose.onNodeWithText("保存").performClick()
+        assertEquals(listOf("2","1","3","4","5","6"),saved?.order)
+        assertTrue(writes.isEmpty())
+    }
+
+    @Test fun verticalDragStaysInsideBoardAndCanReachLastPage() {
+        val items = (1..15).map { devices.first().copy(id = it.toString(), name = "灯 $it") }
+        compose.runOnUiThread { compose.activity.enableEdgeToEdge() }
+        compose.setContent {
+            ScheduleBoardTheme(BoardSettings(dynamicColor = false, themeMode = ThemeMode.LIGHT)) {
+                val pager = rememberPagerState(initialPage = 0) { 3 }
+                BoardPager(pager, dashboard = {}, timer = {}) {
+                    MiPanel(state.copy(devices = items), onBack = {}, manage = { saved = it },
+                        write = { _, _, _ -> error("Unexpected command") }, active = pager.settledPage == 0)
+                }
+            }
+        }
+        compose.onNodeWithText("排序").performClick()
+        capture("arrange")
+        val first = compose.onNodeWithText("灯 1").fetchSemanticsNode().boundsInRoot.center
+        val nextRow = compose.onNodeWithText("灯 4").fetchSemanticsNode().boundsInRoot.center
+        compose.onRoot().performTouchInput { swipe(first, nextRow, 500) }
+        compose.onNodeWithText("保存").assertIsDisplayed()
+        compose.onNodeWithContentDescription("向下翻页").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("向下翻页").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("灯 15").assertIsDisplayed()
+        compose.onNodeWithText("保存").performClick()
+        assertEquals(listOf("2", "3", "4", "1"), saved?.order?.take(4))
+    }
+
+    @Test fun plainOutletShowsSupplyOnlyEvenWhenNamedLikeAnAirConditioner() {
+        val outlet = devices[2].copy(name = "空调", fields = listOf(power.copy(service = "outlet")))
+        render(state.copy(devices = listOf(outlet)), ThemeMode.LIGHT, "outlet")
+        compose.onNodeWithText("空调").performClick()
+        compose.onNodeWithText("电源开关控制插座供电", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("设定温度", substring = true).assertDoesNotExist()
+        assertTrue(writes.isEmpty())
+    }
+
+    @Test fun temporarySessionKeepsDevicesVisibleAndExplainsRescan() {
+        render(state.copy(temporary = true), ThemeMode.LIGHT, "temporary")
+        compose.onNodeWithText("临时登录", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("阅读灯").assertIsDisplayed()
+        compose.onNodeWithText("刷新").assertIsEnabled()
+        assertTrue(writes.isEmpty())
+    }
+
+    @Test fun failedRestoreOffersLocalRetryWithoutStartingScan() {
+        render(MiState(restoreFailed = true, message = "系统密钥库暂时无法读取米家会话，可重试读取或扫码登录"), ThemeMode.LIGHT, "retry")
+        compose.onNodeWithText("重试读取").performScrollTo().performClick()
+        assertFalse(requested)
     }
 
     @Test fun disconnectedScreenNeedsExplicitScanRequest() {

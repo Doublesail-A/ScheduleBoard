@@ -16,6 +16,32 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [31], application = Application::class)
 class MiCloudTest {
+    @Test fun cryptoRetryDoesNotRepeatCloudWorkOrSwallowCancellation() = runBlocking {
+        var calls = 0
+        assertTrue(trySaveMiSession { if (++calls == 1) throw java.security.InvalidKeyException() })
+        assertEquals(2, calls)
+        calls = 0
+        assertFalse(trySaveMiSession { calls++; throw java.security.InvalidKeyException() })
+        assertEquals(3, calls)
+        assertFalse(trySaveMiSession { throw java.io.IOException() })
+        try { trySaveMiSession { throw kotlinx.coroutines.CancellationException() }; fail() }
+        catch (_: kotlinx.coroutines.CancellationException) { }
+    }
+
+    @Test fun interruptedAccountChangeCannotResumePreviousAccount() {
+        val app = org.robolectric.RuntimeEnvironment.getApplication()
+        val vault = MiVault(app)
+        val file = java.io.File(app.noBackupFilesDir, "mijia.enc")
+        val pending = java.io.File(app.noBackupFilesDir, "mijia.pending")
+        file.writeBytes(ByteArray(40))
+        pending.createNewFile()
+        val failure = assertThrows(MiFailure::class.java) { vault.load() }
+        assertTrue(failure.hint.contains("重新扫码"))
+        assertTrue(file.exists())
+        vault.clear()
+        assertNull(vault.load())
+    }
+
     @Test fun errorsIdentifyTheStepWithoutExposingAccountData() {
         for ((error, reason) in listOf(
             java.net.UnknownHostException("private") to "DNS",
@@ -140,6 +166,117 @@ class MiCloudTest {
     }
     private val home = Home(5, 8, "家", mapOf("3" to "客厅"))
 
+    @Test fun deviceWithoutRoomIdGetsMembershipFromHomeRoomList() = runBlocking {
+        val homes = JSONObject("""{"homelist":[{"id":"42","uid":5,"name":"家",
+            "roomlist":[{"id":7,"name":"厨房","dids":["AB",321]}]}]}""")
+        val rows = JSONObject("""{"device_info":[{"did":"AB"},{"did":321}]}""")
+        val api = MiDevices(Fake(spec, mutableListOf(homes, rows)))
+        assertEquals(listOf("厨房","厨房"), api.devices(api.homes().single()).map { it.room })
+    }
+
+    @Test fun washerActionsAreSpecBoundNoArgumentAndNeverSentDuringReads() = runBlocking {
+        val washer = """{"services":[{"iid":4,"type":"urn:test:service:washer","properties":[
+            {"iid":1,"type":"urn:test:property:status","format":"uint8","access":["read"],"value-list":[{"value":1,"description":"standby"}]},
+            {"iid":7,"type":"urn:test:property:mode","format":"uint8","access":["read","write"],"value-list":[{"value":1,"description":"cotton"}]}],
+            "actions":[{"iid":6,"type":"urn:test:action:start-wash","in":[]},
+                       {"iid":7,"type":"urn:test:action:pause","in":[]},
+                       {"iid":8,"type":"urn:test:action:stop-washing","in":[1]},
+                       {"iid":9,"type":"urn:test:action:factory-reset","in":[]}]}]}"""
+        val fake = Fake(washer, mutableListOf(
+            JSONObject("""{"device_info":[{"did":"W","spec_type":"urn:test:device:washer","isOnline":true}]}"""),
+            JSONArray("""[{"did":"W","siid":4,"piid":1,"value":1,"code":0}]"""),
+            JSONObject("""{"did":"W","siid":4,"aiid":7,"code":0}""")))
+        val client = MiDevices(fake)
+        val device = client.devices(home).single()
+        assertEquals(listOf("开始洗涤","暂停洗涤"),device.actions.map { it.label })
+        assertTrue(device.fields.last().writable)
+        assertEquals("待机",device.status)
+        assertNull(device.quickPower)
+        assertEquals(2,fake.calls.size)
+        val action = device.actions.last()
+        try { client.wash(device.copy(online = false),action); fail() } catch (_: IllegalArgumentException) { }
+        try { client.wash(device,action.copy(aiid=99)); fail() } catch (_: IllegalArgumentException) { }
+        client.wash(device,action)
+        assertEquals(3,fake.calls.size)
+        assertEquals("/miotspec/action",fake.calls.last().first)
+        val sent = fake.calls.last().second.getJSONObject("params")
+        assertEquals(7,sent.getInt("aiid"))
+        assertEquals(4,sent.getInt("siid"))
+        assertEquals(0,sent.getJSONArray("in").length())
+    }
+
+    @Test fun acPartnerAddressesClimateServiceNotItsOutlet() = runBlocking {
+        val spec = JSONObject("""{"services":[
+            {"iid":2,"type":"urn:test:service:air-condition-outlet","properties":[
+             {"iid":1,"type":"urn:test:property:on","format":"bool","access":["read","write"]}]},
+            {"iid":3,"type":"urn:test:service:air-conditioner","properties":[
+             {"iid":5,"type":"urn:test:property:on","format":"bool","access":["read","write"]},
+             {"iid":3,"type":"urn:test:property:target-temperature","format":"float","access":["read","write"],"value-range":[16,30,0.5]}]}]}""")
+        val fields = fieldsOf(spec)
+        assertEquals(2,fields.size)
+        val target = fields.last().copy(value=22)
+        assertTrue(target.accepts(22.5))
+        assertFalse(target.accepts(32.5))
+        val ac = Device("C","空调","","","urn:test:device:air-condition-outlet",true,
+            listOf(fields.first().copy(value=true),target))
+        assertEquals(3,ac.quickPower?.siid)
+        assertEquals(5,ac.quickPower?.piid)
+        assertEquals("已开启 · 22°C",ac.status)
+        val fake = Fake(spec.toString(), mutableListOf(
+            JSONArray("""[{"did":"C","siid":3,"piid":3,"code":0}]""")))
+        val client = MiDevices(fake)
+        try { client.set(ac, target, 22.25); fail() } catch (_: IllegalArgumentException) { }
+        client.set(ac, target, 22.5)
+        val request = fake.calls.single()
+        assertEquals("/miotspec/prop/set", request.first)
+        val param = request.second.getJSONArray("params").getJSONObject(0)
+        assertEquals("C", param.getString("did"))
+        assertEquals(3, param.getInt("siid"))
+        assertEquals(3, param.getInt("piid"))
+        assertEquals(22.5, param.getDouble("value"), 0.0)
+    }
+
+    @Test fun splitRowsAcrossPagesBecomeTwoNamedGangsAddressedThroughTheParent() = runBlocking {
+        val first = JSONObject("""{"device_info":[
+            {"did":"A.s6","name":"走廊灯","spec_type":"urn:test","room_id":3},
+            {"did":"A.s3","name":"主灯","spec_type":"urn:test"}
+        ],"has_more":true,"max_did":"A.s3"}""")
+        val last = JSONObject("""{"device_info":[
+            {"did":"A","name":"双键","spec_type":"urn:test","isOnline":true},
+            {"did":"A.s3","name":"主灯","spec_type":"urn:test"}
+        ]}""")
+        val values = JSONArray("""[{"did":"A","siid":3,"piid":1,"value":1,"code":0},
+            {"did":"A","siid":6,"piid":1,"value":false,"code":0}]""")
+        val ack = JSONArray("""[{"did":"A","siid":6,"piid":1,"code":0}]""")
+        val fake = Fake(spec, mutableListOf(first, last, values, ack))
+        val api = MiDevices(fake)
+        val device = api.devices(home).single()
+        assertEquals("A", device.id)
+        assertEquals("客厅", device.room)
+        assertEquals(listOf("主灯", "走廊灯"), device.powers.map { it.label })
+        assertNull(device.quickPower)
+        val params = fake.calls.last().second.getJSONArray("params")
+        assertEquals(4, params.length())
+        for (i in 0 until params.length()) assertEquals("A", params.getJSONObject(i).getString("did"))
+        api.set(device, device.powers[1], true)
+        val sent = fake.calls.last().second.getJSONArray("params").getJSONObject(0)
+        assertEquals("A", sent.getString("did"))
+        assertEquals(6, sent.getInt("siid"))
+        assertTrue(sent.getBoolean("value"))
+    }
+
+    @Test fun sameNamesAndUnmatchedIdsDoNotLoseRealDevices() {
+        val base = Device("A", "射灯", "书房", "test", "", true)
+        val rows = listOf(base, base.copy(id = "B"), base.copy(id = "C.s2"), base.copy(id = "A.s3"),
+            base.copy(id = "A.s5"), base.copy(id = "A.sensor"), base.copy(type = "urn:test"))
+        val physical = physicalDevices(rows)
+        assertEquals(listOf("A","B","C.s2","A.sensor"), physical.map { it.id })
+        assertEquals("urn:test", physical.first().type)
+        assertEquals(setOf(3, 5), physical.first().channels.keys)
+        val partial = physical.first().copy(fields = listOf(Field(3,1,"on","电源",true,value=true)))
+        assertNull(partial.quickPower)
+    }
+
     @Test fun pagesAndMatchesUnorderedPropertiesThenWritesOnlyChosenGang() = runBlocking {
         val first = JSONObject("""{"device_info":[{"did":"A","room_id":3,"name":"开关","spec_type":"urn:test","isOnline":true}],"has_more":true,"max_did":"A"}""")
         val last = JSONObject("""{"device_info":[{"did":"B","name":"灯","spec_type":"urn:test","isOnline":false}]}""")
@@ -176,6 +313,29 @@ class MiCloudTest {
         val fake = Fake(spec, mutableListOf(JSONArray("""[{"did":"A","siid":3,"piid":1,"code":-704042011}]""")))
         try { MiDevices(fake).set(device, field, false); fail() } catch (_: MiFailure) { }
         assertEquals(1, fake.calls.size)
+    }
+
+    @Test fun staleCloudEchoAndStringEncodedPowerDoNotRepeatTheCommand() = runBlocking {
+        val field = fieldsOf(JSONObject(spec)).first().copy(value = false)
+        val device = Device("A", "灯", "", "", "", true, listOf(field))
+        val ack = JSONArray("""[{"did":"A","siid":3,"piid":1,"code":1}]""")
+        val old = JSONArray("""[{"did":"A","siid":3,"piid":1,"code":0,"value":"0"}]""")
+        val now = JSONArray("""[{"did":"A","siid":3,"piid":1,"code":0,"value":"true"}]""")
+        val fake = Fake(spec, mutableListOf(ack, old, now))
+        val (updated, matches) = MiDevices(fake).setAndRead(device, field, true) {}
+        assertTrue(matches)
+        assertEquals(true, updated.quickPower?.value)
+        assertEquals(listOf("set", "get", "get"), fake.calls.map { it.first.substringAfterLast('/') })
+    }
+
+    @Test fun separateLightAndMainPowerAreNotTreatedAsGangs() {
+        val light = Field(3, 1, "on", "夜灯", true, value = true, service = "night-light")
+        val main = light.copy(siid = 2, value = false, service = "air-purifier")
+        val purifier = Device("A","净化器","","","urn:test:device:air-purifier",true,listOf(light,main))
+        assertFalse(purifier.isMultiSwitch)
+        assertEquals(main,purifier.quickPower)
+        assertFalse(purifier.lit)
+        assertEquals("已关闭",purifier.status)
     }
 
     @Test fun sceneRequestUsesSelectedHomeAndOwner() = runBlocking {

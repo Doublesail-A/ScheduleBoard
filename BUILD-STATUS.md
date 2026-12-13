@@ -1,3 +1,16 @@
+# 0.5.2 验证记录
+
+2026-12-13（北京时间），基于 GitHub main 的 928ddf7，包名 com.doublesail.scheduleboard，versionCode 9。
+
+- 本地通过 150 项 JVM / Robolectric 测试和 13 项 Python 发布测试。已构建 assembleDebug、assembleDebugAndroidTest 和固定签名 assembleRelease，lintDebug 和 lintRelease 均为 0 错误。
+- 模拟米家跨页拆分记录、同名独立设备、找不到主设备的分路、主电源与附属灯、延迟回读和字符串开关状态，校验分路写入使用主设备与目标通道，回读不会重复发送控制指令。
+- 原生 Compose 测试覆盖双路快捷控制、单路状态缺失、隐藏及恢复、跨家庭常用、同一设备去重、账号偏好隔离、横向与纵向拖动和翻页。已检查 1280×720 深浅主题、常用页和排序页渲染，均使用模拟数据。
+- 匿名读取公开洗衣机、空调伴侣和灯具的 MIoT 规格并验证解析，测试登录二维码解码。另用模拟接口验证洗衣动作白名单、二次确认、空调温度步进与服务编号、普通插座提示。未用真实账号发送设备控制请求。
+- XZ1 Compact 通过 ADB 覆盖安装本地同签名版本。已在解锁后复现系统密钥库通信异常，检查重试入口和登录页。测试覆盖临时会话提示、加密重试、取消和防止恢复旧账号。实机仅做只读检查，未操作任何真实设备或场景。
+- [正式版本与校验文件](https://github.com/Doublesail-A/ScheduleBoard/releases/tag/v0.5.2) · [构建与签名工作流](https://github.com/Doublesail-A/ScheduleBoard/actions/workflows/android.yml)
+
+---
+
 # 0.5.1 验证记录
 
 2026-12-13（北京时间），基于 GitHub main 的 5c4ccba，包名 com.doublesail.scheduleboard，versionCode 8。
