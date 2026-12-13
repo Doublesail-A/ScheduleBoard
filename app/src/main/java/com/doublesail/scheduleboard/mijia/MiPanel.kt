@@ -57,7 +57,8 @@ internal fun MiPanel(state: MiState, onBack: () -> Unit, login: () -> Unit = {},
     var showScenes by remember(state.home) { mutableStateOf(false) }
     val rooms = state.devices.map { it.room }.filter { it.isNotBlank() }.distinct()
     val devices = state.devices.filter { room !in rooms || it.room == room }
-    val enabled = !state.busy && !state.stale
+    val enabled = !state.busy && !state.stale && state.networkWarning == null
+    val message = state.networkWarning ?: state.message
     val colors = MaterialTheme.colorScheme
     LaunchedEffect(active) {
         if (!active) { menu = false; confirmExit = false; selected = null; selectedScene = null }
@@ -76,7 +77,7 @@ internal fun MiPanel(state: MiState, onBack: () -> Unit, login: () -> Unit = {},
                         }
                         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                             state.homes.forEach { home ->
-                                DropdownMenuItem(text = { Text(home.name) }, enabled = !state.busy,
+                                DropdownMenuItem(text = { Text(home.name) }, enabled = !state.busy && state.networkWarning == null,
                                     onClick = { menu = false; refresh(home) })
                             }
                             HorizontalDivider()
@@ -87,22 +88,23 @@ internal fun MiPanel(state: MiState, onBack: () -> Unit, login: () -> Unit = {},
                     if (state.busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                     else Text(if (state.stale) "上次状态" else state.updated, style = MaterialTheme.typography.labelMedium,
                         color = colors.onSurfaceVariant)
-                    TextButton(onClick = { refresh(null) }, enabled = !state.busy) { Text("刷新") }
+                    TextButton(onClick = { refresh(null) }, enabled = !state.busy && state.networkWarning == null) { Text("刷新") }
                 } else Spacer(Modifier.weight(1f))
                 TextButton(onClick = onBack) { Text("返回日程") }
             }
             if (!state.connected) {
                 ConnectPanel(state, login, cancel)
             } else {
-                state.message?.let { message ->
+                message?.let { hint ->
                     Row(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium).background(
                         if (state.stale) colors.errorContainer else colors.secondaryContainer)
-                        .clickable(onClick = dismiss).padding(horizontal = 12.dp, vertical = 6.dp),
+                        .clickable(enabled = state.networkWarning == null, onClick = dismiss)
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically) {
-                        Text(message, Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        Text(hint, Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.bodySmall,
                             color = if (state.stale) colors.onErrorContainer else colors.onSecondaryContainer)
-                        Text("×")
+                        if (state.networkWarning == null) Text("×")
                     }
                 }
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -127,6 +129,7 @@ internal fun MiPanel(state: MiState, onBack: () -> Unit, login: () -> Unit = {},
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         if (state.busy) CircularProgressIndicator()
                         else Text(when {
+                            state.networkWarning != null -> "联网恢复后将自动刷新"
                             showScenes && state.scenesUnavailable -> "场景加载失败，请刷新重试"
                             showScenes -> "在米家 App 创建手动场景后，点击刷新"
                             else -> "没有可显示的设备，请检查家庭或刷新"
@@ -156,7 +159,7 @@ internal fun MiPanel(state: MiState, onBack: () -> Unit, login: () -> Unit = {},
     }
     if (!active) return
     state.devices.find { it.id == selected }?.let { device ->
-        DeviceDetails(device, enabled && device.online, state.message, { selected = null }, write)
+        DeviceDetails(device, enabled && device.online, message, { selected = null }, write)
     }
     selectedScene?.let { scene ->
         AlertDialog(onDismissRequest = { selectedScene = null }, title = { Text("执行「${scene.name}」？") },
@@ -192,8 +195,10 @@ private fun ConnectPanel(state: MiState, login: () -> Unit, cancel: () -> Unit) 
                 style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
             Text("中国大陆地区 · 非官方接入\n会话加密保存在本机。此屏幕的使用者可操作设备。",
                 style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-            state.message?.let { Text(it, color = colors.error, style = MaterialTheme.typography.bodySmall) }
-            if (!state.busy) Button(onClick = login) { Text(if (state.message == null) "获取登录二维码" else "重新获取二维码") }
+            (state.networkWarning ?: state.message)?.let { Text(it, color = colors.error, style = MaterialTheme.typography.bodySmall) }
+            if (!state.busy) Button(onClick = login, enabled = state.networkWarning == null) {
+                Text(if (state.message == null) "获取登录二维码" else "重新获取二维码")
+            }
             else if (state.qr != null) OutlinedButton(onClick = cancel) { Text("取消扫码") }
         }
     }

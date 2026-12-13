@@ -16,6 +16,44 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [31], application = Application::class)
 class MiCloudTest {
+    @Test fun errorsIdentifyTheStepWithoutExposingAccountData() {
+        for ((error, reason) in listOf(
+            java.net.UnknownHostException("private") to "DNS",
+            javax.net.ssl.SSLHandshakeException("private") to "安全连接",
+            java.net.SocketTimeoutException("private") to "请求超时",
+            org.json.JSONException("private") to "返回格式"
+        )) {
+            val failure = assertThrows(MiFailure::class.java) { miStep("登录入口") { throw error } }
+            assertTrue(failure.hint.contains("登录入口"))
+            assertTrue(failure.hint.contains(reason))
+            assertFalse(failure.hint.contains("private"))
+            assertFalse(failure.expired)
+        }
+        val storage = assertThrows(MiFailure::class.java) {
+            miStorage("保存登录会话") { throw java.io.IOException("private") }
+        }
+        assertTrue(storage.hint.contains("保存登录会话"))
+        assertFalse(storage.hint.contains("private"))
+        val expired = MiFailure("失效", expired = true)
+        assertSame(expired, assertThrows(MiFailure::class.java) { miStep("获取家庭") { throw expired } })
+        assertThrows(kotlinx.coroutines.CancellationException::class.java) {
+            miStep("等待扫码") { throw kotlinx.coroutines.CancellationException() }
+        }
+    }
+
+    @Test fun loginTimeoutBeforeQrIsNotAnExpiredCode() = runBlocking {
+        val client = OkHttpClient.Builder().addInterceptor {
+            throw java.net.SocketTimeoutException("private")
+        }.build()
+        try {
+            MiCloud(client).login { fail() }
+            fail()
+        } catch (e: MiFailure) {
+            assertTrue(e.hint.contains("登录入口"))
+            assertFalse(e.hint.contains("二维码"))
+        }
+    }
+
     @Test fun wireMatchesIndependentArc4AndShaVectors() {
         val protocol = MiProtocol("dGVzdCBzZWNyZXQ=", ByteArray(12) { it.toByte() })
         val form = protocol.form("/miotspec/prop/get", """{"params":[]}""")

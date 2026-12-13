@@ -161,8 +161,10 @@ internal class MiDevices(private val api: MiTransport) {
         val requests = devices.filter { it.online }.flatMap { d -> d.fields.map { it.address(d.id) } }
         val values = mutableMapOf<Triple<String, Int, Int>, Any>()
         for (batch in requests.chunked(15)) {
-            val response = api.post("/miotspec/prop/get", JSONObject().put("params", JSONArray(batch)).put("datasource", 1))
-            for (item in (response as JSONArray).objects()) {
+            val response = miStep("读取设备状态") {
+                api.post("/miotspec/prop/get", JSONObject().put("params", JSONArray(batch)).put("datasource", 1)) as JSONArray
+            }
+            for (item in response.objects()) {
                 if (item.optInt("code", -1) != 0 || item.isNull("value")) continue
                 values[Triple(item.str("did"), item.optInt("siid"), item.optInt("piid"))] = item.get("value")
             }

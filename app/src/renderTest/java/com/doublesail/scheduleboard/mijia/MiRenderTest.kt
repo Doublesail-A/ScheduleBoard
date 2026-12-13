@@ -90,6 +90,21 @@ class MiRenderTest {
         assertTrue(requested)
     }
 
+    @Test fun policyBlockExplainsRestrictionAndDisablesCommands() {
+        render(state.withAccess(MiAccess.BLOCKED), ThemeMode.LIGHT, "blocked")
+        compose.onNodeWithText("系统已拦截日程牌联网", substring = true).assertIsDisplayed()
+        compose.onNodeWithContentDescription("关闭阅读灯").assertIsNotEnabled()
+        compose.onNodeWithText("刷新").assertIsNotEnabled()
+        assertTrue(writes.isEmpty())
+    }
+
+    @Test fun offlineScreenDoesNotRequestAScan() {
+        render(MiState().withAccess(MiAccess.OFFLINE), ThemeMode.LIGHT, "offline")
+        compose.onNodeWithText("暂无可用网络", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("获取登录二维码").assertIsNotEnabled()
+        assertFalse(requested)
+    }
+
     @Test fun staleDevicesCannotBeToggled() {
         render(state.copy(stale = true), ThemeMode.LIGHT, "stale")
         compose.onNodeWithContentDescription("关闭阅读灯").assertIsNotEnabled()

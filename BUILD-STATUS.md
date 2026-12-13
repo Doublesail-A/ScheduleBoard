@@ -1,3 +1,15 @@
+# 0.5.1 验证记录
+
+2026-12-13（北京时间），基于 GitHub main 的 5c4ccba，包名 com.doublesail.scheduleboard，versionCode 8。
+
+- 本地 assembleDebug、assembleDebugAndroidTest、固定签名 assembleRelease、lintDebug 与 lintRelease 成功。128 项 Android 主机测试及 13 项 Python 发布测试通过，包括匿名二维码与公开规格联网测试。未禁用 Lint 检查。
+- 自动化覆盖受限、解除拦截、网络切换、忽略旧网络事件、停止监听，以及各阶段报错信息脱敏。已检查 1280×720 原生渲染的断网页面及受限面板，验证受限时控制按钮不可用。
+- XZ1 Compact（Android 12）实机复现旧版登录失败，确认系统限制联网模式开启，关闭后观察到系统将日程牌解除拦截，原版随即能获取二维码。由用户在手机端完成扫码。使用同签名本地新版覆盖安装后，已验证冷启动、上滑、会话恢复、设备列表与定时刷新，无须重复登录。未对真实设备执行开关或场景。
+- 实机未人为重复切断全机网络。网络拦截与恢复的回调顺序由主机测试模拟。应用不会自行改写系统联网限制。
+- [正式版本与校验文件](https://github.com/Doublesail-A/ScheduleBoard/releases/tag/v0.5.1) · [构建与签名工作流](https://github.com/Doublesail-A/ScheduleBoard/actions/workflows/android.yml)
+
+---
+
 # 0.5.0 验证记录
 
 2026-12-12（北京时间），基于 GitHub main 的 7f818aa，包名 com.doublesail.scheduleboard，versionCode 7，最低 API 24，目标 API 36。

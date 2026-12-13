@@ -1,10 +1,10 @@
-# 日程牌 · 0.5.0
+# 日程牌 · 0.5.1
 
 为 Sony Xperia XZ1 Compact（Android 12、1280×720、16:9）准备的横屏常亮日程牌。界面按提供的布局实现：左侧时钟与接下来两项安排，右侧待办。
 
 ## 安装后使用
 
-1. 从 [GitHub Releases](https://github.com/Doublesail-A/ScheduleBoard/releases) 下载 ScheduleBoard-0.5.0.apk。固定签名可覆盖同签名旧版，保留课表和登录信息。
+1. 从 [GitHub Releases](https://github.com/Doublesail-A/ScheduleBoard/releases) 下载 ScheduleBoard-0.5.1.apk。固定签名可覆盖同签名旧版，保留课表和登录信息。
 2. 点击大时钟打开设置，选择“登录福建农林大学教务”。
 3. 只需输入学号和教务密码，点击“登录并同步课表”。验证码在本机自动处理，学期使用教务当前默认值，校历自动获取。
 4. 设置 → Google Tasks 账号与同步，登录自己的 Google 账号并选择清单（首次需完成 [Google Cloud 配置](docs/GOOGLE-TASKS.md)）。未连接 Google 时继续使用本机待办；“＋”添加，点击完成/取消完成，长按重命名/删除。
@@ -24,6 +24,12 @@
 米家面板可见时约每 45 秒刷新一次，也可手动刷新。设备写入后回读状态。网络异常时请核对设备实际状态，避免重复操作。米家登录与控制使用非官方接口，具体支持范围取决于账号、地区、设备型号和云端接口。应用向 miot-spec.org 查询设备规格类型，登录凭据只发送到小米服务。
 
 会话通过 Android Keystore 与 AES-GCM 加密保存在本机，不保存小米密码或通用登录令牌。失效后需重新扫码。**能操作这块常亮屏幕的人也能控制已连接家庭的设备和场景。** 共享空间建议用仅有必要设备权限的账号。点击顶部家庭名 → “退出米家”可清除本机米家会话。
+
+### 米家连接故障
+
+如果 Wi-Fi 已连接但日程牌提示“系统已拦截日程牌联网”，请检查手机的“限制联网模式”和日程牌的联网权限。Android 对不同应用的联网限制可能不同。应用使用 [Android 网络回调](https://developer.android.com/reference/android/net/ConnectivityManager.NetworkCallback#onBlockedStatusChanged(android.net.Network,boolean)) 区分受限和断网，在系统无法区分时会提示同时检查网络与权限。应用不会更改系统联网策略。
+
+网络恢复后，已登录的米家面板会重新读取设备状态，无需退出账号。扫码过程被打断时请重新获取二维码。控制设备时如果遇到网络中断，请先确认实际状态，应用不会自动重发控制指令或场景。
 
 ## 教务同步
 
