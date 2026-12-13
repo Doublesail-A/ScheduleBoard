@@ -153,6 +153,18 @@ class MiRenderTest {
         display.clear()
     }
 
+    @Test fun washerBlocksActionsAndPowerWhenMachineDeniesRemoteControl() {
+        val washer = devices.last().copy(online = true, actions = listOf(WashAction(2,1,"start-wash","开始洗涤")),
+            fields = listOf(power, Field(32,1,"remote-controllable","远程控制",false,value = false)))
+        render(state.copy(devices = listOf(washer)),ThemeMode.LIGHT,"washer-blocked")
+        compose.onNodeWithText("未开启远程控制", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("洗衣机").performClick()
+        compose.onNodeWithText("开始洗涤").performScrollTo().assertIsNotEnabled()
+        compose.onNodeWithContentDescription("电源").performScrollTo().assertIsNotEnabled()
+        assertEquals(0, washRequests)
+        assertTrue(writes.isEmpty())
+    }
+
     @Test fun washerRequiresExplicitConfirmationEvenWhenOnline() {
         val washer = devices.last().copy(online = true, actions = listOf(WashAction(2,1,"start-wash","开始洗涤")))
         render(state.copy(devices = listOf(washer)),ThemeMode.LIGHT,"washer")

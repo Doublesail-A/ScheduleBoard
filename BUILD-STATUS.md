@@ -1,3 +1,14 @@
+# 0.5.3 验证记录
+
+2026-12-13（北京时间），基于 GitHub main 的 a32de33，包名 com.doublesail.scheduleboard，versionCode 10。
+
+- 本地 152 项 JVM / Robolectric 测试、13 项 Python 发布测试通过。已检查横屏 1280×720 洗衣机远程控制提示。
+- 模拟跨服务读取远程权限，验证未授权、读取失败和恢复授权。未授权或无法读取已声明的权限时，禁用洗衣机电源、设置和洗涤动作，模拟接口未收到写操作。
+- 上一版在 XZ1 Compact 上只读核对洗衣机、空调伴侣及可用控件。未验证真实电器执行操作，不在仓库记录个人设备与家庭数据。
+- [正式版本与校验文件](https://github.com/Doublesail-A/ScheduleBoard/releases/tag/v0.5.3) · [构建与签名工作流](https://github.com/Doublesail-A/ScheduleBoard/actions/workflows/android.yml)
+
+---
+
 # 0.5.2 验证记录
 
 2026-12-13（北京时间），基于 GitHub main 的 928ddf7，包名 com.doublesail.scheduleboard，versionCode 9。

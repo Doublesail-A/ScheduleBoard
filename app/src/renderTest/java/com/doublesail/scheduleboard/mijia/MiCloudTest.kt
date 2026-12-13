@@ -205,6 +205,33 @@ class MiCloudTest {
         assertEquals(0,sent.getJSONArray("in").length())
     }
 
+    @Test fun washerHonorsReadableRemotePermissionAcrossServicesAndFailsClosed() = runBlocking {
+        val spec = """{"services":[{"iid":2,"type":"urn:test:service:washer","properties":[
+            {"iid":1,"type":"urn:test:property:on","format":"bool","access":["read","write"]}],
+            "actions":[{"iid":3,"type":"urn:test:action:start-wash","in":[]}]},
+            {"iid":32,"type":"urn:test:service:recommended-standard","properties":[
+            {"iid":1,"type":"urn:test:property:remote-controllable","format":"bool","access":["read","notify"]}]}]}"""
+        val fake = Fake(spec, mutableListOf(
+            JSONObject("""{"device_info":[{"did":"W","spec_type":"urn:test:device:washer","isOnline":true}]}"""),
+            JSONArray("""[{"did":"W","siid":2,"piid":1,"value":true,"code":0},
+                {"did":"W","siid":32,"piid":1,"value":"false","code":0}]"""),
+            JSONArray("""[{"did":"W","siid":32,"piid":1,"code":-1}]"""),
+            JSONArray("""[{"did":"W","siid":32,"piid":1,"value":1,"code":0}]""")))
+        val client = MiDevices(fake)
+        val blocked = client.devices(home).single()
+        assertEquals("未开启远程控制", blocked.status)
+        assertFalse(blocked.fields.last().writable)
+        val unknown = client.read(listOf(blocked)).single()
+        assertEquals("远程权限未知", unknown.status)
+        for (device in listOf(blocked, unknown)) {
+            assertFalse(device.canControl)
+            try { client.wash(device, device.actions.single()); fail() } catch (_: IllegalArgumentException) { }
+            try { client.set(device, device.fields.first(), false); fail() } catch (_: IllegalArgumentException) { }
+        }
+        assertTrue(client.read(listOf(blocked)).single().canControl)
+        assertTrue(fake.calls.all { it.first in setOf("/home/home_device_list", "/miotspec/prop/get") })
+    }
+
     @Test fun acPartnerAddressesClimateServiceNotItsOutlet() = runBlocking {
         val spec = JSONObject("""{"services":[
             {"iid":2,"type":"urn:test:service:air-condition-outlet","properties":[

@@ -190,7 +190,7 @@ internal fun MiPanel(state: MiState, onBack: () -> Unit, login: () -> Unit = {},
         managing = false
     }
     visible.find { it.cardKey == selected }?.let { device ->
-        DeviceDetails(device, enabled && device.online, message, { selected = null }, write, wash)
+        DeviceDetails(device, enabled && device.canControl, message, { selected = null }, write, wash)
     }
     selectedScene?.let { scene ->
         AlertDialog(onDismissRequest = { selectedScene = null }, title = { Text("执行「${scene.name}」？") },
@@ -321,8 +321,12 @@ private fun DeviceDetails(device: Device, enabled: Boolean, message: String?, cl
                 else if (device.fields.none { it.writable } && device.actions.isEmpty())
                     Text("当前仅支持查看状态。", style = MaterialTheme.typography.bodySmall)
                 if (device.online && device.washer) {
-                    Text(if (device.actions.isEmpty()) "此机型未提供兼容的远程洗涤动作。"
-                        else "按当前程序操作。部分机型需先在机身授权远程控制。", style = MaterialTheme.typography.bodySmall)
+                    Text(when {
+                        device.remoteBlock != null -> "${device.remoteBlock}，请在机身确认后刷新。"
+                        device.actions.isEmpty() -> "此机型未提供兼容的远程洗涤动作。"
+                        device.fields.any { it.name == "remote-controllable" } -> "远程控制已开启，按当前程序操作。"
+                        else -> "按当前程序操作。部分机型需先在机身授权远程控制。"
+                    }, style = MaterialTheme.typography.bodySmall)
                     if (device.actions.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         device.actions.forEach { action ->

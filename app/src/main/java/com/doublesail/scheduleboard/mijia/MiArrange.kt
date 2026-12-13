@@ -57,7 +57,7 @@ internal fun ManageDevices(state: MiState, close: () -> Unit, save: (MiLayout) -
                                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     val controls = device.fields.filter { it.writable && it.value != null }.map { it.label } +
                                         device.actions.map { it.label }
-                                    if (device.online && (device.washer || device.airConditioner || device.outletOnly)) {
+                                    if (device.canControl && (device.washer || device.airConditioner || device.outletOnly)) {
                                         Text(controls.distinct().joinToString("、").ifBlank { "暂无可用控制" },
                                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                                     }

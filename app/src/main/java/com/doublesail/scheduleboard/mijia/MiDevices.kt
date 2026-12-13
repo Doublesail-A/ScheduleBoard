@@ -21,6 +21,13 @@ internal data class Device(val id: String, val name: String, val room: String, v
     val isMultiSwitch = powers.size > 1 && powers.all { it.service == powers.first().service } &&
         powers.first().service in setOf("", "switch", "outlet", "socket", "light")
     val washer = type.kind() in washerServices || fields.any { it.service in washerServices } || actions.isNotEmpty()
+    // Some washers expose this permission outside the washer service. Never infer it from power.
+    val remoteBlock: String? = if (!washer) null else when {
+        fields.any { it.name == "remote-controllable" && it.value == false } -> "未开启远程控制"
+        fields.any { it.name == "remote-controllable" && it.value != true } -> "远程权限未知"
+        else -> null
+    }
+    val canControl get() = online && remoteBlock == null
     val airConditioner = fields.any { it.service == "air-conditioner" }
     val outletOnly = !airConditioner && powers.isNotEmpty() && powers.all {
         it.service in setOf("outlet", "socket", "air-condition-outlet", "air-conditioner-outlet")
@@ -33,6 +40,7 @@ internal data class Device(val id: String, val name: String, val room: String, v
     val status get() = when {
         !online -> "离线"
         specUnavailable -> "规格加载失败"
+        remoteBlock != null -> remoteBlock
         washer && fields.any { it.name == "status" && it.value != null } ->
             fields.first { it.name == "status" && it.value != null }.formatted()
         quickPower != null -> if (quickPower.value == true) {
@@ -89,6 +97,7 @@ internal data class Field(val siid: Int, val piid: Int, val name: String, val la
 private val washerServices = setOf("washer", "washer-dryer", "washing-machine")
 private val labels = mapOf("on" to "电源", "brightness" to "亮度", "color-temperature" to "色温",
     "left-time" to "剩余时间", "remaining-time" to "剩余时间", "door-state" to "机门",
+    "remote-controllable" to "远程控制",
     "wash-mode" to "洗涤程序", "run-status" to "当前阶段", "spin-speed" to "脱水转速",
     "mode" to "模式", "fan-level" to "风速", "target-temperature" to "设定温度", "target-humidity" to "目标湿度",
     "temperature" to "温度", "relative-humidity" to "湿度", "pm2.5-density" to "PM2.5", "battery-level" to "电量",
@@ -307,7 +316,7 @@ internal class MiDevices(private val api: MiTransport) {
         return devices.map { d -> d.copy(fields = d.fields.map { field ->
             val raw = values[field.key(d.id)]
             val value = when {
-                field.name == "on" -> when (raw) {
+                field.name == "on" || field.name == "remote-controllable" -> when (raw) {
                     is Boolean -> raw
                     is Number -> when (raw.toDouble()) { 1.0 -> true; 0.0 -> false; else -> null }
                     is String -> when (raw.trim().lowercase()) { "true", "1", "on" -> true; "false", "0", "off" -> false; else -> null }
@@ -322,7 +331,7 @@ internal class MiDevices(private val api: MiTransport) {
     }
 
     suspend fun set(device: Device, field: Field, value: Any) {
-        require(device.online && field in device.fields && field.accepts(value))
+        require(device.canControl && field in device.fields && field.accepts(value))
         val item = field.address(device.id).put("value", value)
         val response = api.post("/miotspec/prop/set", JSONObject().put("params", JSONArray().put(item))) as JSONArray
         val reply = response.objects().singleOrNull()
@@ -347,7 +356,7 @@ internal class MiDevices(private val api: MiTransport) {
     }
 
     suspend fun wash(device: Device, action: WashAction) {
-        require(device.online && action in device.actions)
+        require(device.canControl && action in device.actions)
         val item = JSONObject().put("did", device.id).put("siid", action.siid)
             .put("aiid", action.aiid).put("in", JSONArray())
         val reply = api.post("/miotspec/action", JSONObject().put("params", item)) as? JSONObject
