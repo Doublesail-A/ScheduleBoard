@@ -8,4 +8,5 @@ data class BoardSettings(
     val dynamicColor: Boolean = true,
     val autoStart: Boolean = true,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val returnSeconds: Int = 30,
 )

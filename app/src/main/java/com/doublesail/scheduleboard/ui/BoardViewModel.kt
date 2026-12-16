@@ -61,6 +61,7 @@ class BoardViewModel(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(0), BoardUiState())
 
     fun setKeepScreenOn(value: Boolean) = persist { settingsRepository.setKeepScreenOn(value) }
+    fun setReturnSeconds(value: Int) = persist { settingsRepository.setReturnSeconds(value) }
     fun setImmersive(value: Boolean) = persist { settingsRepository.setImmersive(value) }
     fun setDynamicColor(value: Boolean) = persist { settingsRepository.setDynamicColor(value) }
     fun setAutoStart(value: Boolean) = persist { settingsRepository.setAutoStart(value) }

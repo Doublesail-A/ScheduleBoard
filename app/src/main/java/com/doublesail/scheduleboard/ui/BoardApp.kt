@@ -91,7 +91,7 @@ fun BoardApp(
     val timer by pomodoro.state.collectAsStateWithLifecycle()
     val remaining by pomodoro.remaining.collectAsStateWithLifecycle()
     val pager = rememberPagerState(initialPage = DashboardPage, pageCount = { 3 })
-    val onDashboard = pager.targetPage == DashboardPage
+    val onDashboard = pager.settledPage == DashboardPage
     val displayMode = remember(state.schedule.events, state.now) { DisplayPolicy.evaluate(state.schedule.events, state.now) }
     var peeking by remember { mutableStateOf(false) }
     var editingTask by remember { mutableStateOf<BoardTask?>(null) }
@@ -121,7 +121,7 @@ fun BoardApp(
                     CircularProgressIndicator()
                 }
             } else {
-                BoardPager(pager, dashboard = {
+                BoardPager(pager, returnSeconds = settings.returnSeconds, dashboard = {
                     BoardDashboard(state.copy(syncWarning = if (school.requiresLogin) school.message ?: "请点击时钟更新教务登录信息"
                         else school.message?.takeIf { school.connected }), onOpenSettings = { settingsOpen = true },
                         onAddTask = { addingTask = true }, onTaskCompleted = viewModel::setTaskCompleted,
@@ -147,6 +147,7 @@ fun BoardApp(
                 environment = environment,
                 onDismiss = { settingsOpen = false },
                 onKeepScreenOn = viewModel::setKeepScreenOn,
+                onReturnSeconds = viewModel::setReturnSeconds,
                 onImmersive = viewModel::setImmersive,
                 onDynamicColor = viewModel::setDynamicColor,
                 onAutoStart = viewModel::setAutoStart,
@@ -239,6 +240,7 @@ private fun SettingsDialog(
     environment: StartupEnvironment,
     onDismiss: () -> Unit,
     onKeepScreenOn: (Boolean) -> Unit,
+    onReturnSeconds: (Int) -> Unit,
     onImmersive: (Boolean) -> Unit,
     onDynamicColor: (Boolean) -> Unit,
     onAutoStart: (Boolean) -> Unit,
@@ -301,6 +303,7 @@ private fun SettingsDialog(
                 state.taskError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 TextButton(onClick = onPomodoro) { Text("打开番茄钟（主页左侧下滑）") }
                 TextButton(onClick = onMijia) { Text("米家设备（主页左侧上滑）") }
+                ReturnSetting(settings.returnSeconds, onReturnSeconds)
                 HorizontalDivider()
                 Text("智能亮度", style = MaterialTheme.typography.titleSmall)
                 Text("上课 10 分钟后纯黑休屏，最后一节下课前 5 分钟恢复；间隔不超过 20 分钟的课程合并。点击黑屏可临时查看两分钟。",

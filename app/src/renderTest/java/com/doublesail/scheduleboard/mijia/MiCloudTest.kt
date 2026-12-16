@@ -365,6 +365,45 @@ class MiCloudTest {
         assertEquals("已关闭",purifier.status)
     }
 
+    @Test fun allOffIsOneBatchWithOnlyActiveChannelsAndChecksAllReplies() = runBlocking {
+        val powers = fieldsOf(JSONObject(spec)).take(2).map { it.copy(value = true) }
+        val device = Device("A", "开关", "", "", "urn:test:device:switch", true, powers)
+        val ack = JSONArray("""[{"did":"A","siid":6,"piid":1,"code":0},{"did":"A","siid":3,"piid":1,"code":0}]""")
+        val result = JSONArray("""[{"did":"A","siid":3,"piid":1,"code":0,"value":false},{"did":"A","siid":6,"piid":1,"code":0,"value":false}]""")
+        val fake = Fake(spec, mutableListOf(ack, result))
+        val changes = device.offFields.associateWith { false }
+        val (updated, matches) = MiDevices(fake).setAndRead(device, changes) {}
+        assertTrue(matches)
+        assertFalse(updated.lit)
+        assertEquals(listOf("/miotspec/prop/set", "/miotspec/prop/get"), fake.calls.map { it.first })
+        val batch = fake.calls.first().second.getJSONArray("params")
+        assertEquals(2, batch.length())
+        assertTrue((0..1).all { !batch.getJSONObject(it).getBoolean("value") })
+        assertTrue(updated.offFields.isEmpty())
+        val incomplete = Fake(spec, mutableListOf(JSONArray().put(ack.get(0))))
+        try { MiDevices(incomplete).setAndRead(device, changes) {}; fail() } catch (_: MiFailure) { }
+        assertEquals(1, incomplete.calls.size)
+    }
+
+    @Test fun temperatureAndModesUseSupportedStepsAndService() {
+        val mode = Field(3, 1, "mode", "模式", true, options = linkedMapOf(3 to "自动", 7 to "制冷", 1 to "制热"),
+            value = 3, service = "air-conditioner")
+        val temp = Field(3, 2, "target-temperature", "温度", true, listOf(16.0,30.0,.5), value = 22.0,
+            integral = false, service = "air-conditioner")
+        val light = Field(4, 1, "brightness", "灯光", true, listOf(1.0,100.0,1.0), value = 30)
+        val ac = Device("A","空调","","","",true,listOf(light, mode, temp))
+        assertEquals(temp, ac.adjustment())
+        assertEquals(22.5, temp.atPosition(.46f).value)
+        assertEquals(30.0, temp.atPosition(2f).value)
+        assertEquals(3, mode.atPosition(0f).value)
+        assertEquals(7, mode.atPosition(.5f).value)
+        assertEquals(1, mode.atPosition(1f).value)
+        assertEquals(3, mode.atPosition(1f).steps)
+        assertNull(ac.copy(online = false).adjustment())
+        assertNull(ac.copy(fields = listOf(mode.copy(writable = false))).adjustment())
+        assertNull(ac.copy(fields = listOf(temp.copy(value = null))).adjustment())
+    }
+
     @Test fun sceneRequestUsesSelectedHomeAndOwner() = runBlocking {
         val fake = Fake(spec, mutableListOf(JSONObject("""{"manual_scene_info_list":[{"scene_id":"11","name":"阅读"}]}"""), true))
         val api = MiDevices(fake)

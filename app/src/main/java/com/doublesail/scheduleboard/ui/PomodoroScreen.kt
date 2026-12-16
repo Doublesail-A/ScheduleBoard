@@ -28,6 +28,7 @@ fun PomodoroScreen(state: PomodoroState, remainingMs: Long, onToggle: () -> Unit
     precise: Boolean = true, onExactAlarmSettings: () -> Unit = {}, notifications: Boolean = true,
     onNotifications: () -> Unit = {}) {
     var editing by remember { mutableStateOf(false) }
+    PauseAutoReturn(editing)
     var minutes by remember(state.durationMs) { mutableStateOf((state.durationMs / 60_000).toString()) }
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
         Row(Modifier.fillMaxSize().safeDrawingPadding().padding(20.dp), verticalAlignment = Alignment.CenterVertically,
@@ -58,7 +59,8 @@ fun PomodoroScreen(state: PomodoroState, remainingMs: Long, onToggle: () -> Unit
                     }
                 }
             }
-            Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()),
+            val scroll = rememberScrollState()
+            Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(scroll, enabled = scroll.maxValue > 0),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                     Text("番茄钟", style = MaterialTheme.typography.headlineSmall)

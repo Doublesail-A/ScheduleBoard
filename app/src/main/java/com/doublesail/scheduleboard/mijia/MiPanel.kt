@@ -24,12 +24,17 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.doublesail.scheduleboard.ui.LocalBoardIdle
+import com.doublesail.scheduleboard.ui.PauseAutoReturn
+import com.doublesail.scheduleboard.ui.trackTouches
+import androidx.compose.ui.draw.drawBehind
 import kotlin.math.round
 
 @Composable
@@ -39,17 +44,20 @@ internal fun MiPage(active: Boolean, onBack: () -> Unit) {
     val owner = LocalLifecycleOwner.current
     val state by model.state.collectAsStateWithLifecycle()
     LaunchedEffect(active, owner) {
-        if (active) owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { model.visible() }
+        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            if (active) model.visible() else model.standby()
+        }
     }
     MiPanel(state, onBack, model::login, model::cancelScan, model::logout, model::refresh,
-        model::set, model::runScene, model::dismiss, active, model::manage, model::wash)
+        model::set, model::runScene, model::dismiss, active, model::manage, model::wash, model::off)
 }
 
 @Composable
 internal fun MiPanel(state: MiState, onBack: () -> Unit, login: () -> Unit = {}, cancel: () -> Unit = {},
     logout: () -> Unit = {}, refresh: (Home?) -> Unit = {}, write: (Device, Field, Any) -> Unit = { _, _, _ -> },
     run: (Scene) -> Unit = {}, dismiss: () -> Unit = {}, active: Boolean = true,
-    manage: (MiLayout) -> Unit = {}, wash: (Device, WashAction) -> Unit = { _, _ -> }) {
+    manage: (MiLayout) -> Unit = {}, wash: (Device, WashAction) -> Unit = { _, _ -> },
+    off: (Device) -> Unit = { device -> device.offFields.forEach { write(device, it, false) } }) {
     var menu by remember { mutableStateOf(false) }
     var managing by remember(state.home?.id) { mutableStateOf(false) }
     var confirmExit by remember { mutableStateOf(false) }
@@ -59,9 +67,12 @@ internal fun MiPanel(state: MiState, onBack: () -> Unit, login: () -> Unit = {},
     var showScenes by remember(state.home) { mutableStateOf(false) }
     var sorting by remember(state.connected) { mutableStateOf(false) }
     var favoriteTab by remember(state.connected) { mutableStateOf<Boolean?>(null) }
-    val favorites = state.favorites
+    val changing = state.pending.isNotEmpty()
+    PauseAutoReturn(active && (sorting || managing || menu || confirmExit || selectedScene != null ||
+        (!state.connected && state.busy)))
+    val favorites = remember(state.devices, state.layout) { state.favorites }
     val starred = !showScenes && (favoriteTab ?: favorites.isNotEmpty())
-    val visible = if (starred) favorites else state.homeDevices
+    val visible = if (starred) favorites else remember(state.devices, state.layout, state.home?.id) { state.homeDevices }
     val rooms = visible.map { it.room }.filter { it.isNotBlank() }.distinct()
     val devices = visible.filter { starred || room !in rooms || it.room == room }
     val enabled = !state.busy && !state.stale && state.networkWarning == null
@@ -91,21 +102,23 @@ internal fun MiPanel(state: MiState, onBack: () -> Unit, login: () -> Unit = {},
                         }
                         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                             state.homes.forEach { home ->
-                                DropdownMenuItem(text = { Text(home.name) }, enabled = !state.busy && state.networkWarning == null,
+                                DropdownMenuItem(text = { Text(home.name) }, enabled = !changing && !state.busy && state.networkWarning == null,
                                     onClick = { menu = false; favoriteTab = false; showScenes = false; room = ""; refresh(home) })
                             }
                             HorizontalDivider()
                             DropdownMenuItem(text = { Text("退出米家", color = colors.error) },
-                                enabled = !state.busy, onClick = { menu = false; confirmExit = true })
+                                enabled = !changing && !state.busy, onClick = { menu = false; confirmExit = true })
                         }
                     }
                     if (state.devices.isNotEmpty()) {
                         if (devices.size > 1 && !showScenes) TextButton(onClick = { sorting = true }) { Text("排序") }
                         TextButton(onClick = { managing = true }) { Text("管理设备") }
                     }
-                    if (state.busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                    else Text(if (state.stale) "上次状态" else state.updated, style = MaterialTheme.typography.labelMedium,
-                        color = colors.onSurfaceVariant)
+                    Box(Modifier.width(52.dp), contentAlignment = Alignment.Center) {
+                        if (state.busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                        else Text(if (state.stale) "上次状态" else state.updated, style = MaterialTheme.typography.labelMedium,
+                            color = colors.onSurfaceVariant)
+                    }
                     TextButton(onClick = { refresh(null) }, enabled = !state.busy && state.networkWarning == null) { Text("刷新") }
                 } else Spacer(Modifier.weight(1f))
                 TextButton(onClick = onBack) { Text("返回日程") }
@@ -113,7 +126,7 @@ internal fun MiPanel(state: MiState, onBack: () -> Unit, login: () -> Unit = {},
             if (!state.connected) {
                 ConnectPanel(state, login, cancel) { refresh(null) }
             } else {
-                if (state.temporary) Text("临时登录 · 系统未能加密保存，刷新时会重试。重启应用后可能需重新扫码。",
+                if (state.temporary) Text("临时登录 · 系统未能加密保存，重启应用后可能需重新扫码。",
                     style = MaterialTheme.typography.bodySmall, color = colors.error)
                 message?.let { hint ->
                     Row(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium).background(
@@ -159,21 +172,29 @@ internal fun MiPanel(state: MiState, onBack: () -> Unit, login: () -> Unit = {},
                         }, color = colors.onSurfaceVariant)
                     }
                 } else key(state.home?.id, room, showScenes, starred) {
-                    LazyVerticalGrid(columns = GridCells.Adaptive(176.dp), modifier = Modifier.fillMaxSize(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp),
-                        contentPadding = PaddingValues(top = 4.dp, bottom = 8.dp)) {
-                        if (showScenes) items(state.scenes, key = { it.id }) { scene ->
-                            Card(onClick = { selectedScene = scene }, enabled = enabled,
-                                colors = CardDefaults.cardColors(containerColor = colors.tertiaryContainer),
-                                shape = RoundedCornerShape(20.dp)) {
-                                Column(Modifier.fillMaxWidth().padding(16.dp)) {
-                                    Glyph("scene", colors.onTertiaryContainer)
-                                    Spacer(Modifier.height(12.dp))
-                                    Text(scene.name, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
+                    val grid = rememberLazyGridState()
+                    val scrollable by remember(grid) { derivedStateOf { grid.canScrollBackward || grid.canScrollForward } }
+                    BoxWithConstraints(Modifier.fillMaxSize()) {
+                        // Fit two rows even with a session warning or an inset navigation bar.
+                        val tileHeight = ((maxHeight - 23.dp) / 2).coerceIn(96.dp, 112.dp)
+                        LazyVerticalGrid(columns = GridCells.Adaptive(176.dp), modifier = Modifier.fillMaxSize(),
+                            state = grid, userScrollEnabled = scrollable, overscrollEffect = null,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp),
+                            contentPadding = PaddingValues(top = 4.dp, bottom = 8.dp)) {
+                            if (showScenes) items(state.scenes, key = { it.id }) { scene ->
+                                Card(onClick = { selectedScene = scene }, enabled = enabled,
+                                    colors = CardDefaults.cardColors(containerColor = colors.tertiaryContainer),
+                                    shape = RoundedCornerShape(20.dp)) {
+                                    Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                                        Glyph("scene", colors.onTertiaryContainer)
+                                        Spacer(Modifier.height(12.dp))
+                                        Text(scene.name, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
+                                    }
                                 }
+                            } else items(devices, key = { it.cardKey }) { device ->
+                                DeviceTile(device, enabled, { selected = device.cardKey }, write, starred, off,
+                                    device.id in state.pending, state.failures[device.id], tileHeight)
                             }
-                        } else items(devices, key = { it.cardKey }) { device ->
-                            DeviceTile(device, enabled, { selected = device.cardKey }, write, starred)
                         }
                     }
                 }
@@ -190,18 +211,18 @@ internal fun MiPanel(state: MiState, onBack: () -> Unit, login: () -> Unit = {},
         managing = false
     }
     visible.find { it.cardKey == selected }?.let { device ->
-        DeviceDetails(device, enabled && device.canControl, message, { selected = null }, write, wash)
+        DeviceDetails(device, enabled && device.canControl && device.id !in state.pending, state.failures[device.id] ?: message, { selected = null }, write, wash)
     }
     selectedScene?.let { scene ->
         AlertDialog(onDismissRequest = { selectedScene = null }, title = { Text("执行「${scene.name}」？") },
             text = { Text("将运行「${state.home?.name}」中设置的全部场景动作。") },
-            confirmButton = { TextButton(enabled = enabled && scene in state.scenes,
+            confirmButton = { TextButton(enabled = enabled && !changing && scene in state.scenes,
                 onClick = { selectedScene = null; run(scene) }) { Text("执行") } },
             dismissButton = { TextButton(onClick = { selectedScene = null }) { Text("取消") } })
     }
     if (confirmExit) AlertDialog(onDismissRequest = { confirmExit = false }, title = { Text("退出米家？") },
         text = { Text("清除这台日程牌上的米家登录信息。再次使用时需要扫码。") },
-        confirmButton = { TextButton(enabled = !state.busy, onClick = { confirmExit = false; logout() }) { Text("退出") } },
+        confirmButton = { TextButton(enabled = !changing && !state.busy, onClick = { confirmExit = false; logout() }) { Text("退出") } },
         dismissButton = { TextButton(onClick = { confirmExit = false }) { Text("取消") } })
 }
 
@@ -239,17 +260,40 @@ private fun ConnectPanel(state: MiState, login: () -> Unit, cancel: () -> Unit, 
 }
 
 @Composable
-private fun DeviceTile(device: Device, enabled: Boolean, open: () -> Unit, write: (Device, Field, Any) -> Unit,
-    showHome: Boolean = false) {
+private fun DeviceTile(device: Device, available: Boolean, open: () -> Unit, write: (Device, Field, Any) -> Unit,
+    showHome: Boolean, off: (Device) -> Unit, pending: Boolean, failure: String?, tileHeight: Dp) {
+    val enabled = available && !pending
+    val field = remember(device, enabled) { if (enabled) device.adjustment() else null }
+    var preview by remember(device.cardKey) { mutableStateOf<Adjustment?>(null) }
+    val current by rememberUpdatedState(device)
+    val send by rememberUpdatedState(write)
+    val longPress: (() -> Unit)? = if (enabled && device.offFields.isNotEmpty()) {
+        { off(current) }
+    } else null
     val colors = MaterialTheme.colorScheme
     val power = device.quickPower
     val on = device.lit
     val icon = if (on) colors.onPrimaryContainer else colors.onSurfaceVariant
-    Card(onClick = open, shape = RoundedCornerShape(20.dp),
+    Card(modifier = Modifier.adjustOnDrag(device.cardKey, field, { preview = it }) { target ->
+        if (field != null) send(current, field, target)
+    }, shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = if (on) colors.primaryContainer else colors.surface)) {
-        Column(Modifier.fillMaxWidth().height(112.dp).padding(start = 14.dp, end = 8.dp, top = 4.dp, bottom = 10.dp)) {
+        Column(Modifier.fillMaxWidth().height(tileHeight)
+            .combinedClickable(onClick = open, onLongClick = longPress,
+                onLongClickLabel = if (longPress == null) null else if (device.isMultiSwitch) "关闭全部分路" else "关机")
+            .drawBehind {
+                val drag = preview ?: return@drawBehind
+                drawRect(Color.Black.copy(alpha = .19f), size = Size(size.width * drag.fraction, size.height))
+                if (drag.steps > 1) for (i in 1 until drag.steps) {
+                    val x = size.width * i / drag.steps
+                    drawLine(icon.copy(alpha = .22f), Offset(x, 0f), Offset(x, size.height), 1.dp.toPx())
+                }
+            }.padding(start = 14.dp, end = 8.dp, top = 2.dp, bottom = (tileHeight - 94.dp).coerceIn(2.dp, 10.dp))) {
             Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
-                Glyph(device.type.split(':').getOrNull(3) ?: device.model, icon)
+                Box(Modifier.size(28.dp), contentAlignment = Alignment.Center) {
+                    if (pending) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                    else Glyph(device.type.split(':').getOrNull(3) ?: device.model, icon)
+                }
                 Spacer(Modifier.weight(1f))
                 if (power != null) {
                     val action = if (on) "关闭" else "开启"
@@ -283,8 +327,16 @@ private fun DeviceTile(device: Device, enabled: Boolean, open: () -> Unit, write
             Spacer(Modifier.weight(1f))
             Text(device.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(listOf(if (showHome) device.location else device.room, device.status).filter { it.isNotBlank() }.joinToString(" · "),
-                style = MaterialTheme.typography.bodySmall, color = icon, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val adjustment = preview
+            val subtitle = when {
+                adjustment != null && field != null -> field.label + "  " + field.formatted(adjustment.value)
+                failure != null -> failure
+                else -> listOf(if (showHome) device.location else device.room, device.status)
+                    .filter { it.isNotBlank() }.joinToString(" · ")
+            }
+            Text(subtitle, style = MaterialTheme.typography.bodySmall,
+                color = if (failure != null && adjustment == null) colors.error else icon,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -292,7 +344,9 @@ private fun DeviceTile(device: Device, enabled: Boolean, open: () -> Unit, write
 @Composable
 private fun DeviceDetails(device: Device, enabled: Boolean, message: String?, close: () -> Unit,
     write: (Device, Field, Any) -> Unit, wash: (Device, WashAction) -> Unit) {
+    val idle = LocalBoardIdle.current
     var pending by remember(device.cardKey) { mutableStateOf<WashAction?>(null) }
+    PauseAutoReturn(pending != null)
     pending?.let { action ->
         AlertDialog(onDismissRequest = { pending = null },
             title = { Text("确认${action.label}？") },
@@ -307,7 +361,7 @@ private fun DeviceDetails(device: Device, enabled: Boolean, message: String?, cl
             })
         return
     }
-    AlertDialog(onDismissRequest = close, title = { Text(device.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+    AlertDialog(modifier = Modifier.trackTouches(idle), onDismissRequest = close, title = { Text(device.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         text = {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(listOf(device.location, device.model).filter { it.isNotBlank() }.joinToString(" · "),

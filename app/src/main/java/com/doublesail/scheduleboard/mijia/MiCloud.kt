@@ -67,7 +67,7 @@ internal class MiCloud(
         .callTimeout(135, TimeUnit.SECONDS).build()
 
     private fun request(url: HttpUrl) = Request.Builder().url(url)
-        .header("User-Agent", "Android-12-ScheduleBoard-0.5.3-SmartHome")
+        .header("User-Agent", "Android-12-ScheduleBoard-0.6.0-SmartHome")
         .header("Accept-Language", "zh-CN")
 
     private class Reply(val bytes: ByteArray, val headers: Headers) {

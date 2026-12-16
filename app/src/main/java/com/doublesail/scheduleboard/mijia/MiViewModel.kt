@@ -22,11 +22,34 @@ internal data class MiState(
     val message: String? = null, val updated: String = "", val stale: Boolean = false,
     val scenesUnavailable: Boolean = false, val networkWarning: String? = null,
     val layout: MiLayout = MiLayout(), val missingHomes: Int = 0,
+    val pending: Set<String> = emptySet(), val failures: Map<String, String> = emptyMap(),
     val temporary: Boolean = false, val restoreFailed: Boolean = false
 ) {
     val visibleDevices get() = layout.sorted(devices).filterNot { it.cardKey in layout.hidden }
     val homeDevices get() = visibleDevices.filter { it.homeId == null || it.homeId == home?.id }
     val favorites get() = visibleDevices.filter { it.cardKey in layout.favorites }.distinctBy { it.id }
+}
+
+// Keep the acknowledged state separate from the value currently shown to the user.
+internal fun MiState.preview(edits: Map<String, Map<Field, Any>>): MiState {
+    if (edits.isEmpty()) return this
+    return copy(pending = edits.keys, devices = devices.map { device ->
+        val changes = edits[device.id] ?: return@map device
+        device.copy(fields = device.fields.map { field ->
+            val value = changes.entries.firstOrNull { it.key.siid == field.siid && it.key.piid == field.piid }?.value
+            if (value == null) field else field.copy(value = value)
+        })
+    })
+}
+
+internal fun MiState.mergeRead(fresh: List<Device>): MiState {
+    val byId = fresh.associateBy { it.id }
+    return copy(failures = failures - byId.keys, devices = devices.map { device ->
+        val next = byId[device.id] ?: return@map device
+        if (device.cardKey == next.cardKey) next else device.copy(fields = device.fields.map { field ->
+            field.copy(value = next.fields.find { it.siid == field.siid && it.piid == field.piid }?.value)
+        })
+    })
 }
 
 internal class MiViewModel(application: Application) : AndroidViewModel(application) {
@@ -35,15 +58,67 @@ internal class MiViewModel(application: Application) : AndroidViewModel(applicat
     private val cloud = MiCloud()
     private val mutable = MutableStateFlow(MiState())
     private val access = MutableStateFlow(MiAccess.AVAILABLE)
-    val state = combine(mutable, access) { data, network -> data.withAccess(network) }
+    private val edits = MutableStateFlow<Map<String, Map<Field, Any>>>(emptyMap())
+    private var revision = 0L
+    private var lastFull = 0L
+    private var lastRead = 0L
+    private fun now() = android.os.SystemClock.elapsedRealtime()
+    val state = combine(mutable, access, edits) { data, network, pending ->
+        data.withAccess(network).preview(pending)
+    }
         .stateIn(viewModelScope, SharingStarted.Eagerly, MiState())
     private var session: MiSession? = null
     private var api: MiDevices? = null
     private var task: Job? = null
+    private var refreshing = false
+    private var backgroundRead: Job? = null
     private var scanning = false
     private var restored = false
     private var preferred: Long? = null
     private var pendingHome = false
+
+    private fun poll() {
+        val client = api ?: return
+        val data = mutable.value
+        if (task?.isActive == true || backgroundRead?.isActive == true || edits.value.isNotEmpty() ||
+            access.value != MiAccess.AVAILABLE) return
+        if (data.stale || data.devices.isEmpty() || now() - lastFull >= 120_000L) {
+            refresh()
+            return
+        }
+        if (now() - lastRead < 3500L) return
+        val devices = (data.homeDevices + data.favorites).filter { it.online }.distinctBy { it.id }
+        if (devices.isEmpty()) return
+        val start = revision
+        backgroundRead = viewModelScope.launch {
+            try {
+                val fresh = withContext(Dispatchers.IO) { client.read(devices) }
+                // A newer command must always win over an older poll, even after its confirmation.
+                if (revision == start && api === client) {
+                    lastRead = now()
+                    mutable.update { it.mergeRead(fresh).copy(updated = stamp()) }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (api === client && start == revision) {
+                    if (e is MiFailure && e.expired) expire(e)
+                    else mutable.update { it.copy(stale = true, message = "状态刷新失败，将自动重试") }
+                }
+            }
+        }
+    }
+
+    // The clock keeps an adjacent page composed. Only warm an already signed-in account
+    // while the activity is in the foreground. Never launch a login from the clock.
+    suspend fun standby() {
+        delay(1500)
+        if (!restored && !scanning) refresh()
+        while (true) {
+            delay(60_000)
+            if (session != null && !mutable.value.stale) poll()
+        }
+    }
 
     suspend fun visible(): Unit = coroutineScope {
         val monitor = launch {
@@ -62,10 +137,10 @@ internal class MiViewModel(application: Application) : AndroidViewModel(applicat
             }
         }
         try {
-            if (!restored || session != null) refresh()
+            if (!restored) refresh() else poll()
             while (true) {
-                delay(45_000L)
-                if (session != null) refresh()
+                delay(6_000L)
+                poll()
             }
         } finally {
             monitor.cancel()
@@ -113,7 +188,7 @@ internal class MiViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun logout() {
-        if (task?.isActive == true) return
+        if (edits.value.isNotEmpty()) return
         launchWork {
             withContext(Dispatchers.IO) { miStorage("清除登录会话") { vault.clear() } }
             display.clear()
@@ -124,7 +199,7 @@ internal class MiViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    fun refresh(home: Home? = null) = launchWork {
+    fun refresh(home: Home? = null) = launchWork(silent = session != null && home == null && mutable.value.devices.isNotEmpty()) {
         if (!restored) {
             val saved = withContext(Dispatchers.IO) {
                 miStorage("读取本机米家会话") { retryMiStorage { vault.load() } }
@@ -132,7 +207,7 @@ internal class MiViewModel(application: Application) : AndroidViewModel(applicat
             restored = true
             if (saved != null) connect(saved.first, saved.second)
         }
-        reload(home?.id ?: preferred)
+        if (edits.value.isEmpty() || home == null) reload(home?.id ?: preferred)
     }
 
     fun manage(layout: MiLayout) {
@@ -148,6 +223,7 @@ internal class MiViewModel(application: Application) : AndroidViewModel(applicat
             mutable.update { it.copy(stale = true) }
             return
         }
+        val start = revision
         val homes = withContext(Dispatchers.IO) { miStep("获取家庭") { client.homes() } }
         val home = homes.find { it.id == selection } ?: homes.firstOrNull()
         if (home == null) {
@@ -187,37 +263,85 @@ internal class MiViewModel(application: Application) : AndroidViewModel(applicat
             if (saved) temporary = false
         }
         preferred = home.id
-        mutable.value = MiState(true, busy = true, homes = homes, home = home, devices = devices,
+        lastFull = now()
+        lastRead = lastFull
+        val raced = start != revision || edits.value.isNotEmpty()
+        val merged = if (!raced) devices else {
+            val previous = mutable.value.devices.associateBy { it.cardKey }
+            devices.map { current ->
+                previous[current.cardKey]?.takeIf { it.type == current.type && it.online == current.online } ?: current
+            }
+        }
+        mutable.value = MiState(true, busy = mutable.value.busy, homes = homes, home = home, devices = merged,
+            failures = if (raced) mutable.value.failures else emptyMap(),
             scenes = scenes, scenesUnavailable = scenesUnavailable, updated = stamp(),
             stale = access.value != MiAccess.AVAILABLE, temporary = temporary,
             layout = display.load(requireNotNull(session).user, devices), missingHomes = missingHomes,
             message = if (missingHomes > 0) "有 ${missingHomes} 个家庭的设备加载失败，请刷新重试" else null)
     }
 
-    fun set(device: Device, field: Field, value: Any) = launchWork(write = true) {
-        val client = requireNotNull(api)
-        check(access.value == MiAccess.AVAILABLE && !mutable.value.stale && device in mutable.value.visibleDevices)
-        val (fresh, matches) = withContext(Dispatchers.IO) { client.setAndRead(device, field, value) }
-        mutable.update { old -> old.copy(devices = old.devices.map { other ->
-            when {
-                other.cardKey == device.cardKey -> fresh
-                other.id != device.id -> other
-                else -> other.copy(fields = other.fields.map { f ->
-                    f.copy(value = fresh.fields.find { it.siid == f.siid && it.piid == f.piid }?.value)
-                })
-            }
-        },
-            updated = stamp(), message = if (matches) null else "已发送，设备尚未同步，请刷新确认") }
+    fun set(device: Device, field: Field, value: Any) {
+        if (field !in device.fields || !field.accepts(value)) return
+        change(device, mapOf(field to value))
     }
 
-    fun wash(device: Device, action: WashAction) = launchWork(write = true) {
-        val client = requireNotNull(api)
-        check(access.value == MiAccess.AVAILABLE && !mutable.value.stale && device in mutable.value.visibleDevices)
-        withContext(Dispatchers.IO) { client.wash(device, action) }
-        delay(1000)
-        val fresh = withContext(Dispatchers.IO) { client.read(listOf(device)).single() }
-        mutable.update { old -> old.copy(devices = old.devices.map { if (it.cardKey == fresh.cardKey) fresh else it },
-            updated = stamp(), message = "已发送「${action.label}」，请核对设备状态") }
+    fun off(device: Device) {
+        val changes = device.offFields.associateWith { false }
+        if (changes.isNotEmpty()) change(device, changes)
+    }
+
+    private fun change(device: Device, changes: Map<Field, Any>) = command(device, changes) { client ->
+        val (fresh, matches) = client.setAndRead(device, changes)
+        fresh to if (matches) null else "未同步，请刷新"
+    }
+
+    fun wash(device: Device, action: WashAction) = command(device, emptyMap()) { client ->
+        client.wash(device, action)
+        delay(600)
+        client.read(listOf(device)).single() to null
+    }
+
+    private fun command(device: Device, changes: Map<Field, Any>,
+        send: suspend (MiDevices) -> Pair<Device, String?>) {
+        val client = api ?: return
+        val data = mutable.value
+        if (data.busy || data.stale || access.value != MiAccess.AVAILABLE || !device.canControl ||
+            device.id in edits.value || device !in data.visibleDevices) return
+        revision++
+        edits.value += device.id to changes
+        mutable.update { it.copy(failures = it.failures - device.id) }
+        viewModelScope.launch {
+            try {
+                val (fresh, hint) = withContext(Dispatchers.IO) { send(client) }
+                if (api === client) mutable.update {
+                    it.mergeRead(listOf(fresh)).copy(updated = stamp(),
+                        failures = if (hint == null) it.failures else it.failures + (device.id to hint))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (api === client) {
+                    if (e is MiFailure && e.expired) {
+                        task?.cancelAndJoin()
+                        expire(e)
+                    } else {
+                        // Drop only this preview. The next poll reconciles a partial or uncertain write.
+                        mutable.update { it.copy(failures = it.failures + (device.id to "未确认，请刷新")) }
+                    }
+                }
+            } finally {
+                revision++
+                edits.value -= device.id
+            }
+        }
+    }
+
+    private suspend fun expire(e: MiFailure) {
+        session = null
+        api = null
+        preferred = null
+        withContext(Dispatchers.IO) { runCatching { vault.clear() } }
+        mutable.value = MiState(message = e.hint)
     }
 
     fun runScene(scene: Scene) = launchWork(write = true) {
@@ -231,21 +355,23 @@ internal class MiViewModel(application: Application) : AndroidViewModel(applicat
 
     fun dismiss() { mutable.update { it.copy(message = null) } }
 
-    private fun launchWork(write: Boolean = false, block: suspend () -> Unit) {
-        if (task?.isActive == true) return
-        mutable.update { it.copy(busy = true, message = null) }
+    private fun launchWork(write: Boolean = false, silent: Boolean = false, block: suspend () -> Unit) {
+        // Give explicit navigation, logout and scene actions priority over a background refresh.
+        val previous = task?.takeIf { it.isActive }
+        if (previous != null && (!refreshing || silent)) return
+        previous?.cancel()
+        refreshing = silent
+        backgroundRead?.cancel()
+        if (!silent) mutable.update { it.copy(busy = true, message = null) }
         task = viewModelScope.launch {
             try {
+                previous?.join()
                 block()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 if (e is MiFailure && e.expired) {
-                    session = null
-                    api = null
-                    preferred = null
-                    withContext(Dispatchers.IO) { runCatching { vault.clear() } }
-                    mutable.value = MiState(message = e.hint)
+                    expire(e)
                 } else {
                     val hint = when {
                         e is MiFailure -> e.hint

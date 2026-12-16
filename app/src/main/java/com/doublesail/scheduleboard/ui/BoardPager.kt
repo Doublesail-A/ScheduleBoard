@@ -5,6 +5,7 @@ import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -19,12 +20,17 @@ internal const val PomodoroPage = 2
 /** The board sits between the timer above it and home controls below it. */
 @Composable
 fun BoardPager(state: PagerState, dashboard: @Composable () -> Unit, timer: @Composable () -> Unit,
-    controls: @Composable () -> Unit) {
-    VerticalPager(state, modifier = Modifier.fillMaxSize(), reverseLayout = true, beyondViewportPageCount = 1) { page ->
-        when (page) {
-            HomeControlsPage -> controls()
-            DashboardPage -> dashboard()
-            PomodoroPage -> timer()
+    returnSeconds: Int = 30, controls: @Composable () -> Unit) {
+    val idle = remember { BoardIdle() }
+    AutoReturn(state, idle, returnSeconds)
+    CompositionLocalProvider(LocalBoardIdle provides idle) {
+        VerticalPager(state, modifier = Modifier.fillMaxSize().trackTouches(idle), reverseLayout = true,
+            beyondViewportPageCount = 1) { page ->
+            when (page) {
+                HomeControlsPage -> controls()
+                DashboardPage -> dashboard()
+                PomodoroPage -> timer()
+            }
         }
     }
 }

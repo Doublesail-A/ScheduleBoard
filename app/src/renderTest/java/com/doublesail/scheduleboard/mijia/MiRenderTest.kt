@@ -9,6 +9,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.ui.test.*
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import com.doublesail.scheduleboard.data.BoardSettings
 import com.doublesail.scheduleboard.data.ThemeMode
@@ -69,6 +71,164 @@ class MiRenderTest {
         compose.runOnUiThread { root.draw(Canvas(image)) }
         File(requireNotNull(System.getProperty("board.render.output")), "mijia-$name-1280x720.png").apply { parentFile!!.mkdirs() }
             .outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    @Test fun longHoldTurnsOffOnlyActiveGangsAndNeverOpensDetail() {
+        val switch = devices[3].copy(fields = devices[3].fields.map { it.copy(value = true) })
+        render(state.copy(devices = listOf(switch)), ThemeMode.LIGHT, "hold")
+        compose.onNodeWithText("双键开关").performTouchInput { longClick() }
+        assertEquals(listOf("4-2" to false, "4-3" to false), writes)
+        compose.onNodeWithText("完成").assertDoesNotExist()
+    }
+
+    @Test fun dragPreviewsThenCommitsOnceAndCancellationDoesNothing() {
+        render(state, ThemeMode.LIGHT, "before-drag")
+        val tile = compose.onNodeWithText("阅读灯")
+        tile.performTouchInput { down(Offset(45f, centerY)); moveTo(Offset(205f, centerY)) }
+        compose.waitForIdle()
+        compose.onNodeWithText("亮度", substring = true).assertIsDisplayed()
+        capture("brightness")
+        assertTrue(writes.isEmpty())
+        tile.performTouchInput { cancel() }
+        compose.waitForIdle()
+        assertTrue(writes.isEmpty())
+        tile.performTouchInput { swipe(Offset(45f, centerY), Offset(315f, centerY), 230) }
+        compose.waitForIdle()
+        assertEquals(1, writes.size)
+        assertTrue((writes.single().second as Number).toInt() in 72..89)
+        compose.onNodeWithText("亮度", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("完成").assertDoesNotExist()
+    }
+
+    @Test fun pendingCardDoesNotDisableOtherDevices() {
+        val first = devices.first()
+        val changing = state.preview(mapOf(first.id to mapOf(first.powers.single() to false)))
+        assertFalse(changing.devices.first().lit)
+        assertTrue(state.devices.first().lit)
+        assertSame(devices[1], changing.devices[1])
+        render(changing, ThemeMode.LIGHT, "pending")
+        compose.onNodeWithContentDescription("开启阅读灯").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("关闭空气净化器").assertIsEnabled().performClick()
+        assertEquals(listOf("2-2" to false), writes)
+    }
+
+    private fun withPager(rows: List<Device>, seconds: Int = 30, temporary: Boolean = false): PagerState {
+        lateinit var pager: PagerState
+        compose.runOnUiThread { compose.activity.enableEdgeToEdge() }
+        compose.setContent {
+            ScheduleBoardTheme(BoardSettings(dynamicColor = false)) {
+                pager = rememberPagerState(initialPage = 0) { 3 }
+                BoardPager(pager, dashboard = {}, timer = {}, returnSeconds = seconds) {
+                    MiPanel(state.copy(devices = rows, temporary = temporary), onBack = {}, active = pager.settledPage == 0,
+                        write = { d, _, v -> writes.add(d.id to v) })
+                }
+            }
+        }
+        compose.waitForIdle()
+        return pager
+    }
+
+    @Test fun shortGridPassesVerticalDragOnLightToPager() {
+        val pager = withPager(devices.take(2))
+        compose.onRoot().performTouchInput { swipe(Offset(136f, 265f), Offset(134f, 705f), 220) }
+        compose.runOnIdle { assertEquals(1, pager.settledPage) }
+        assertTrue(writes.isEmpty())
+    }
+
+    @Test fun twoRowsWithSessionNoticeFitAndPassDragToClock() {
+        val pager = withPager(devices, temporary = true)
+        compose.onNodeWithText("洗衣机").assertIsDisplayed()
+        capture("two-rows")
+        compose.onRoot().performTouchInput { swipe(Offset(136f, 286f), Offset(134f, 697f), 280) }
+        compose.runOnIdle { assertEquals(1, pager.settledPage) }
+        assertTrue(writes.isEmpty())
+    }
+
+    @Test fun tallGridScrollsBeforePager() {
+        val pager = withPager((1..16).map { devices.first().copy(id = it.toString(), name = "台灯 $it") })
+        compose.onRoot().performTouchInput { swipe(Offset(140f, 598f), Offset(142f, 240f), 380) }
+        compose.runOnIdle { assertEquals(0, pager.settledPage) }
+        compose.onNodeWithText("台灯 1").assertIsNotDisplayed()
+        assertTrue(writes.isEmpty())
+    }
+
+    @Test fun idleTimerResetsOnTouchAndIgnoresLongHold() {
+        val pager = withPager(devices, 3)
+        compose.mainClock.autoAdvance = false
+        compose.mainClock.advanceTimeBy(2300)
+        compose.onRoot().performTouchInput { down(Offset(450f, 78f)) }
+        compose.waitForIdle()
+        compose.mainClock.advanceTimeBy(4200)
+        assertEquals(0, pager.settledPage)
+        compose.onRoot().performTouchInput { up() }
+        compose.waitForIdle()
+        compose.mainClock.advanceTimeBy(2300)
+        compose.waitForIdle()
+        assertEquals(0, pager.settledPage)
+        compose.mainClock.advanceTimeBy(2450)
+        compose.waitForIdle()
+        assertEquals(1, pager.settledPage)
+        compose.mainClock.autoAdvance = true
+        assertTrue(writes.isEmpty())
+    }
+
+    @Test fun idleTimerCanBeDisabled() {
+        val pager = withPager(devices, 0)
+        compose.mainClock.advanceTimeBy(32000)
+        assertEquals(0, pager.settledPage)
+    }
+
+    @Test fun tallGridAtTopLetsClockFollowTheFinger() {
+        val pager = withPager((1..14).map { devices.first().copy(id = it.toString(), name = "灯 $it") })
+        compose.onRoot().performTouchInput { swipe(Offset(155f, 263f), Offset(151f, 700f), 215) }
+        compose.runOnIdle { assertEquals(1, pager.settledPage) }
+        assertTrue(writes.isEmpty())
+    }
+
+    @Test fun returnSettingAcceptsSecondsOrZeroAndRejectsLongerThanADay() {
+        var savedSeconds = -1
+        compose.setContent {
+            com.doublesail.scheduleboard.ui.ReturnSetting(30) { savedSeconds = it }
+        }
+        val input = compose.onNode(hasSetTextAction())
+        input.performTextReplacement("99999")
+        compose.onNodeWithText("保存").assertIsNotEnabled()
+        input.performTextReplacement("45")
+        compose.onNodeWithText("保存").performClick()
+        assertEquals(45, savedSeconds)
+        input.performTextReplacement("0")
+        compose.onNodeWithText("保存").performClick()
+        assertEquals(0, savedSeconds)
+    }
+
+    @Test fun defaultTimeoutReturnsFromPomodoroAfterThirtySeconds() {
+        lateinit var pager: PagerState
+        compose.setContent {
+            pager = rememberPagerState(initialPage = 2) { 3 }
+            BoardPager(pager, dashboard = {}, timer = {}) {}
+        }
+        compose.waitForIdle()
+        compose.mainClock.autoAdvance = false
+        compose.mainClock.advanceTimeBy(29500)
+        assertEquals(2, pager.settledPage)
+        compose.mainClock.advanceTimeBy(2200)
+        assertEquals(1, pager.settledPage)
+        compose.mainClock.autoAdvance = true
+    }
+
+    @Test fun modeGestureUsesDiscreteBandsAndOnlyCommitsOnRelease() {
+        val fan = devices[4].copy(fields = listOf(power, Field(2, 2, "mode", "模式", true,
+            options = linkedMapOf(1 to "自动", 5 to "睡眠", 7 to "自然风"), value = 1)))
+        render(state.copy(devices = listOf(fan)), ThemeMode.DARK, "mode-before")
+        val tile = compose.onNodeWithText("循环风扇")
+        tile.performTouchInput { down(Offset(23f, centerY)); moveTo(Offset(209f, centerY)) }
+        compose.onNodeWithText("睡眠", substring = true).assertIsDisplayed()
+        capture("mode")
+        assertTrue(writes.isEmpty())
+        tile.performTouchInput { up() }
+        compose.waitForIdle()
+        assertEquals(listOf("5-2" to 5), writes)
+        compose.onNodeWithText("睡眠", substring = true).assertDoesNotExist()
     }
 
     @Test fun lightPanelTogglesOneDeviceAndFiltersRooms() {

@@ -330,27 +330,35 @@ internal class MiDevices(private val api: MiTransport) {
         }) }
     }
 
-    suspend fun set(device: Device, field: Field, value: Any) {
-        require(device.canControl && field in device.fields && field.accepts(value))
-        val item = field.address(device.id).put("value", value)
-        val response = api.post("/miotspec/prop/set", JSONObject().put("params", JSONArray().put(item))) as JSONArray
-        val reply = response.objects().singleOrNull()
-        if (reply == null || reply.str("did") != device.id || reply.optInt("siid") != field.siid ||
-            reply.optInt("piid") != field.piid || reply.optInt("code", -1) !in 0..1)
-            throw MiFailure("设备未确认操作，请刷新状态")
+    suspend fun set(device: Device, field: Field, value: Any) = setFields(device, mapOf(field to value))
+
+    // A multi-channel shutdown is one request. Confirm every address, regardless of reply order.
+    private suspend fun setFields(device: Device, changes: Map<Field, Any>) {
+        require(device.canControl && changes.isNotEmpty() && changes.all { (field, value) ->
+            field in device.fields && field.accepts(value)
+        })
+        val params = JSONArray()
+        changes.forEach { (field, value) -> params.put(field.address(device.id).put("value", value)) }
+        val replies = (api.post("/miotspec/prop/set", JSONObject().put("params", params)) as JSONArray).objects()
+        if (replies.size != changes.size || changes.keys.any { field ->
+                replies.singleOrNull { it.str("did") == device.id && it.optInt("siid") == field.siid &&
+                    it.optInt("piid") == field.piid }?.optInt("code", -1) !in 0..1
+            }) throw MiFailure("设备未确认操作，请刷新状态")
     }
 
-    // Acknowledgement can precede cloud state propagation. Only poll reads, never repeat a write.
     suspend fun setAndRead(device: Device, field: Field, value: Any,
+        pause: suspend (Long) -> Unit = { delay(it) }) = setAndRead(device, mapOf(field to value), pause)
+
+    suspend fun setAndRead(device: Device, changes: Map<Field, Any>,
         pause: suspend (Long) -> Unit = { delay(it) }): Pair<Device, Boolean> {
-        set(device, field, value)
+        setFields(device, changes)
         var latest = device
-        for (wait in listOf(400L, 900L, 1600L)) {
+        for (wait in listOf(150L, 550L, 1300L)) {
             pause(wait)
             latest = read(listOf(device)).single()
-            if (latest.fields.any { it.siid == field.siid && it.piid == field.piid && it.matches(value) }) {
-                return latest to true
-            }
+            if (changes.all { (field, value) ->
+                    latest.fields.any { it.siid == field.siid && it.piid == field.piid && it.matches(value) }
+                }) return latest to true
         }
         return latest to false
     }
